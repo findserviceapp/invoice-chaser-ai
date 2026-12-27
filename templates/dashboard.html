@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ business_name }} — Invoice Chaser AI</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+  <div class="max-w-7xl mx-auto px-4 py-8">
+
+    <!-- Header -->
+    <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
+      <div>
+        <h1 class="text-2xl font-bold text-slate-900">{{ business_name }} — AR Chasing Agent</h1>
+        <p class="text-sm text-slate-500">Automated polite-to-firm follow-ups across Email & WhatsApp</p>
+      </div>
+      <div class="flex items-center gap-2 flex-wrap">
+        {% if dry_run %}
+        <span class="px-3 py-1 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+          DRY RUN MODE (Logs to Terminal)
+        </span>
+        {% else %}
+        <span class="px-3 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+          LIVE MODE
+        </span>
+        {% endif %}
+        <form action="/api/seed-demo" method="post">
+          <button class="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg hover:bg-slate-100">
+            + Seed Demo Data
+          </button>
+        </form>
+        <form action="/api/sync/stripe" method="post">
+          <button class="px-3 py-2 text-sm bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg hover:bg-indigo-100">
+            Sync Stripe
+          </button>
+        </form>
+        <form action="/api/run-agent" method="post">
+          <button class="px-4 py-2 text-sm font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">
+            ▶ Run Chasing Cycle Now
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- KPI Cards -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-medium text-slate-500 uppercase">Overdue Cash Outstanding</p>
+        <p class="text-2xl font-bold text-slate-900 mt-1">${{ "{:,.2f}".format(total_overdue) }}</p>
+      </div>
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-medium text-slate-500 uppercase">Promised to Pay</p>
+        <p class="text-2xl font-bold text-blue-600 mt-1">${{ "{:,.2f}".format(total_promised) }}</p>
+      </div>
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-medium text-slate-500 uppercase">Needs Human Attention</p>
+        <p class="text-2xl font-bold text-rose-600 mt-1">{{ needs_human_count }}</p>
+      </div>
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <p class="text-xs font-medium text-slate-500 uppercase">Recovered (Paid)</p>
+        <p class="text-2xl font-bold text-emerald-600 mt-1">${{ "{:,.2f}".format(total_recovered) }}</p>
+      </div>
+    </div>
+
+    <!-- Tools Row: CSV Import & Reply Simulator -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
+      <div class="bg-white p-5 rounded-xl border border-slate-200">
+        <h2 class="text-sm font-semibold mb-2">Import CSV (QuickBooks / Xero / Sheets)</h2>
+        <form action="/api/upload-csv" method="post" enctype="multipart/form-data" class="flex gap-2 items-center">
+          <input type="file" name="file" accept=".csv" required class="text-sm text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700" />
+          <button class="px-3 py-1.5 text-sm bg-slate-800 text-white rounded-lg hover:bg-slate-700">Upload</button>
+        </form>
+      </div>
+
+      <div class="bg-white p-5 rounded-xl border border-slate-200">
+        <h2 class="text-sm font-semibold mb-2">Test AI Reply Parser (Simulator)</h2>
+        <form action="/api/simulate-reply" method="post" class="flex flex-wrap gap-2">
+          <input name="invoice_number" placeholder="INV-1001" required class="w-28 px-2.5 py-1.5 text-sm border rounded-lg" />
+          <input name="reply_text" placeholder="Hey sorry, I'll pay this Friday!" required class="flex-1 min-w-[180px] px-2.5 py-1.5 text-sm border rounded-lg" />
+          <button class="px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700">Simulate</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Invoices Table -->
+    <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="bg-slate-100 text-xs uppercase text-slate-600">
+              <th class="p-4">Invoice & Client</th>
+              <th class="p-4">Amount</th>
+              <th class="p-4">Overdue</th>
+              <th class="p-4">Stage</th>
+              <th class="p-4">Status & AI Notes</th>
+              <th class="p-4 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200 text-sm">
+            {% for inv in invoices %}
+            <tr class="hover:bg-slate-50 align-top">
+              <td class="p-4">
+                <div class="font-semibold text-slate-900">{{ inv.invoice_number }}</div>
+                <div class="text-slate-600">{{ inv.customer_name }}</div>
+                <div class="text-xs text-slate-400">{{ inv.customer_email }}</div>
+              </td>
+              <td class="p-4 font-semibold">{{ inv.currency }} {{ "{:,.2f}".format(inv.amount_due) }}</td>
+              <td class="p-4">
+                {% if inv.days_overdue > 0 and inv.status != 'PAID' %}
+                  <span class="text-rose-600 font-medium">{{ inv.days_overdue }}d late</span>
+                {% else %}
+                  <span class="text-slate-400">—</span>
+                {% endif %}
+                <div class="text-xs text-slate-400">Due {{ inv.due_date }}</div>
+              </td>
+              <td class="p-4">
+                <span class="px-2 py-0.5 text-xs rounded bg-slate-100 font-medium">Stage {{ inv.escalation_stage }}/4</span>
+              </td>
+              <td class="p-4 max-w-xs">
+                {% if inv.status == 'PAID' %}
+                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-800">PAID</span>
+                {% elif inv.status == 'PROMISED' %}
+                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-blue-100 text-blue-800">PROMISED ({{ inv.snoozed_until }})</span>
+                {% elif inv.status == 'NEEDS_HUMAN' %}
+                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-rose-100 text-rose-800">NEEDS HUMAN</span>
+                {% elif inv.status == 'PAUSED' %}
+                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-slate-200 text-slate-700">PAUSED</span>
+                {% else %}
+                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-100 text-amber-800">CHASING</span>
+                {% endif %}
+                {% if inv.ai_notes %}
+                  <p class="text-xs text-slate-600 mt-1">{{ inv.ai_notes }}</p>
+                {% endif %}
+                {% if inv.logs %}
+                  <details class="mt-2">
+                    <summary class="text-xs text-indigo-600 cursor-pointer">View {{ inv.logs|length }} log(s)</summary>
+                    <div class="mt-1 space-y-1.5 border-l-2 border-slate-200 pl-2">
+                      {% for log in inv.logs|reverse %}
+                        <div class="text-xs text-slate-600">
+                          <span class="font-semibold">[{{ log.channel }}]</span> {{ log.summary }}
+                          <pre class="whitespace-pre-wrap text-[11px] text-slate-500 mt-0.5">{{ log.content[:250] }}</pre>
+                        </div>
+                      {% endfor %}
+                    </div>
+                  </details>
+                {% endif %}
+              </td>
+              <td class="p-4 text-right space-x-1 whitespace-nowrap">
+                {% if inv.status != 'PAID' %}
+                <form action="/api/invoices/{{ inv.id }}/status" method="post" class="inline">
+                  <input type="hidden" name="new_status" value="PAID" />
+                  <button class="px-2.5 py-1 text-xs bg-emerald-600 text-white rounded hover:bg-emerald-700">Mark Paid</button>
+                </form>
+                <form action="/api/invoices/{{ inv.id }}/status" method="post" class="inline">
+                  <input type="hidden" name="new_status" value="{{ 'OPEN' if inv.status == 'PAUSED' else 'PAUSED' }}" />
+                  <button class="px-2.5 py-1 text-xs bg-slate-200 text-slate-800 rounded hover:bg-slate-300">
+                    {{ 'Resume' if inv.status == 'PAUSED' else 'Pause' }}
+                  </button>
+                </form>
+                {% endif %}
+              </td>
+            </tr>
+            {% else %}
+            <tr>
+              <td colspan="6" class="p-8 text-center text-slate-400">
+                No invoices yet. Click <strong>+ Seed Demo Data</strong>, sync Stripe, or upload a CSV above.
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+  </div>
+</body>
+</html>
