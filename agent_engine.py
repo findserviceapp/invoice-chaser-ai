@@ -1,40 +1,270 @@
-import os
 import time
 from datetime import datetime, date, timedelta
-from dotenv import load_dotenv
 from sqlalchemy.orm import Session
-from database import Invoice, InteractionLog
+from database import Invoice, InteractionLog, BusinessSettings, get_settings_for_workspace
 import ai_brain
 import channels
 
-load_dotenv(override=True)
-BUSINESS_NAME = os.getenv("BUSINESS_NAME", "Our Company")
 
-# Minimum days overdue for each escalation stage
-STAGE_SCHEDULE = {
-    1: 1,   # Day +1 overdue: Polite email
-    2: 7,   # Day +7 overdue: Email + WhatsApp check-in
-    3: 14,  # Day +14 overdue: Firm Email + WhatsApp
-    4: 21,  # Day +21 overdue: Final notice + Alert Owner
-}
+def group_totals_by_currency(invoices: list[Invoice]) -> dict[str, float]:
+    totals: dict[str, float] = {}
+    for inv in invoices:
+        ccy = (inv.currency or "USD").upper()
+        totals[ccy] = totals.get(ccy, 0.0) + float(inv.amount_due or 0.0)
+    return dict(sorted(totals.items()))
 
 
-def process_incoming_replies(db: Session, simulated_replies: list[dict] | None = None) -> int:
-    """Checks inbox (or simulated replies for testing) and updates invoice states."""
-    replies = simulated_replies if simulated_replies is not None else channels.fetch_unread_replies()
+def format_currency_totals(totals: dict[str, float], fallback_currency: str = "USD") -> str:
+    if not totals:
+        return f"{fallback_currency} 0.00"
+    return " · ".join(f"{ccy} {amt:,.2f}" for ccy, amt in totals.items())
+
+
+def _clear_pending_draft(inv: Invoice):
+    inv.pending_subject = None
+    inv.pending_email_body = None
+    inv.pending_whatsapp_body = None
+    inv.pending_stage = None
+    inv.pending_is_broken_promise = False
+
+
+def _stage_schedule(settings: BusinessSettings) -> dict[int, int]:
+    return {
+        1: max(0, settings.stage1_days or 1),
+        2: max(1, settings.stage2_days or 7),
+        3: max(2, settings.stage3_days or 14),
+        4: max(3, settings.stage4_days or 21),
+    }
+
+
+def _next_stage_for(inv: Invoice, settings: BusinessSettings) -> int | None:
+    days = inv.days_overdue
+    if days < (settings.stage1_days or 1):
+        return None
+
+    min_gap = max(1, settings.min_gap_days or 4)
+    if inv.last_contacted_at and (datetime.utcnow() - inv.last_contacted_at).days < min_gap:
+        return None
+
+    next_stage = (inv.escalation_stage or 0) + 1
+    if next_stage > 4:
+        return None
+
+    schedule = _stage_schedule(settings)
+    if days >= schedule[next_stage]:
+        return next_stage
+    return None
+
+
+def _deliver_reminder(
+    db: Session,
+    inv: Invoice,
+    settings: BusinessSettings,
+    stage: int,
+    subject: str,
+    email_body: str,
+    whatsapp_body: str,
+) -> tuple[bool, str | None]:
+    email_ok, msg_id, err = channels.send_email(
+        to_email=inv.customer_email,
+        subject=subject,
+        body=email_body,
+        business_name=f"{settings.business_name} Billing",
+        payment_link=inv.payment_link or "",
+        in_reply_to=inv.last_message_id or "",
+    )
+    if not email_ok:
+        db.add(InteractionLog(
+            invoice_id=inv.id,
+            direction="SYSTEM",
+            channel="EMAIL",
+            summary=f"Failed sending Stage {stage} Email",
+            content=err or "Unknown SMTP error",
+        ))
+        return False, err
+
+    if msg_id:
+        inv.last_message_id = msg_id
+    inv.last_whatsapp_draft = whatsapp_body or inv.last_whatsapp_draft
+    inv.escalation_stage = stage
+    inv.last_contacted_at = datetime.utcnow()
+    _clear_pending_draft(inv)
+
+    db.add(InteractionLog(
+        invoice_id=inv.id,
+        direction="OUTBOUND",
+        channel="EMAIL",
+        summary=f"Sent Stage {stage} Email",
+        content=f"Subject: {subject}\n\n{email_body}",
+    ))
+
+    if stage >= 2 and inv.customer_phone and channels.is_whatsapp_api_configured():
+        wa_ok, wa_err = channels.send_whatsapp(inv.customer_phone, whatsapp_body)
+        if wa_ok:
+            db.add(InteractionLog(
+                invoice_id=inv.id,
+                direction="OUTBOUND",
+                channel="WHATSAPP",
+                summary=f"Sent Stage {stage} WhatsApp",
+                content=whatsapp_body,
+            ))
+        elif wa_err:
+            print(f"[WHATSAPP WARN] {inv.invoice_number}: {wa_err}")
+
+    if stage == 4:
+        inv.status = "NEEDS_HUMAN"
+        inv.ai_notes = "Final Stage 4 reminder sent. Consider calling the client directly."
+        channels.notify_owner(
+            f"Final Notice Sent: {inv.invoice_number} ({inv.customer_name})",
+            f"Final Stage 4 reminder was sent for {inv.currency} {inv.amount_due:,.2f} "
+            f"({inv.days_overdue} days overdue).\n\nConsider calling {inv.customer_name} directly.",
+            owner_email=settings.owner_email,
+            business_name=settings.business_name,
+        )
+
+    return True, None
+
+
+def approve_and_send_draft(
+    db: Session,
+    workspace_id: int,
+    invoice_id: int,
+    subject: str,
+    email_body: str,
+    whatsapp_body: str = "",
+) -> tuple[bool, str]:
+    settings = get_settings_for_workspace(db, workspace_id)
+    inv = db.query(Invoice).filter(Invoice.id == invoice_id, Invoice.workspace_id == workspace_id).first()
+    if not inv or not settings:
+        return False, "Invoice not found."
+    if inv.status == "PAID":
+        _clear_pending_draft(inv)
+        db.commit()
+        return False, "Invoice is already marked PAID."
+
+    stage = inv.pending_stage or max((inv.escalation_stage or 0) + 1, 1)
+    if f"[{inv.invoice_number}]" not in subject:
+        subject = f"{subject.strip()} [{inv.invoice_number}]"
+
+    ok, err = _deliver_reminder(db, inv, settings, stage, subject.strip(), email_body.strip(), whatsapp_body.strip())
+    db.commit()
+    if not ok:
+        return False, f"Failed to send email: {err}"
+    return True, f"Stage {stage} reminder sent to {inv.customer_email}."
+
+
+def discard_draft(db: Session, workspace_id: int, invoice_id: int) -> tuple[bool, str]:
+    inv = db.query(Invoice).filter(Invoice.id == invoice_id, Invoice.workspace_id == workspace_id).first()
+    if not inv:
+        return False, "Invoice not found."
+    _clear_pending_draft(inv)
+    db.add(InteractionLog(
+        invoice_id=inv.id,
+        direction="SYSTEM",
+        channel="INTERNAL",
+        summary="Owner discarded pending draft",
+        content="Draft removed without sending.",
+    ))
+    db.commit()
+    return True, f"Draft for {inv.invoice_number} discarded."
+
+
+def send_manual_message(db: Session, workspace_id: int, invoice_id: int, subject: str, body: str) -> tuple[bool, str]:
+    settings = get_settings_for_workspace(db, workspace_id)
+    inv = db.query(Invoice).filter(Invoice.id == invoice_id, Invoice.workspace_id == workspace_id).first()
+    if not inv or not settings:
+        return False, "Invoice not found."
+
+    if f"[{inv.invoice_number}]" not in subject:
+        subject = f"{subject.strip()} [{inv.invoice_number}]"
+
+    ok, msg_id, err = channels.send_email(
+        to_email=inv.customer_email,
+        subject=subject,
+        body=body,
+        business_name=f"{settings.business_name} Billing",
+        payment_link=inv.payment_link or "",
+        in_reply_to=inv.last_message_id or "",
+    )
+    if not ok:
+        return False, f"Email failed: {err}"
+
+    if msg_id:
+        inv.last_message_id = msg_id
+    inv.last_contacted_at = datetime.utcnow()
+    db.add(InteractionLog(
+        invoice_id=inv.id,
+        direction="OUTBOUND",
+        channel="EMAIL",
+        summary="Owner sent manual email",
+        content=f"Subject: {subject}\n\n{body}",
+    ))
+    db.commit()
+    return True, f"Manual email sent to {inv.customer_email}."
+
+
+def process_incoming_replies(
+    db: Session,
+    workspace_id: int | None = None,
+    simulated_replies: list[dict] | None = None,
+) -> int:
+    if simulated_replies is not None:
+        replies = simulated_replies
+    else:
+        q = db.query(Invoice).filter(Invoice.status != "PAID")
+        if workspace_id is not None:
+            q = q.filter(Invoice.workspace_id == workspace_id)
+        open_invs = q.all()
+        inv_numbers = {i.invoice_number for i in open_invs if i.invoice_number}
+        msg_ids = {i.last_message_id for i in open_invs if i.last_message_id}
+        replies = channels.fetch_unread_replies(inv_numbers, msg_ids)
+
     processed = 0
-
     for rep in replies:
         try:
-            inv = (
-                db.query(Invoice)
-                .filter(Invoice.invoice_number == rep["invoice_number"])
-                .first()
-            )
-            if not inv or inv.status == "PAID":
+            inv = None
+            base_q = db.query(Invoice).filter(Invoice.status != "PAID")
+            if workspace_id is not None:
+                base_q = base_q.filter(Invoice.workspace_id == workspace_id)
+
+            if rep.get("matched_message_id"):
+                inv = base_q.filter(Invoice.last_message_id == rep["matched_message_id"]).first()
+            if not inv and rep.get("invoice_number") and rep.get("sender_email"):
+                inv = base_q.filter(
+                    Invoice.invoice_number == rep["invoice_number"],
+                    Invoice.customer_email.ilike(rep["sender_email"]),
+                ).first()
+            if not inv and rep.get("invoice_number"):
+                inv = base_q.filter(Invoice.invoice_number == rep["invoice_number"]).first()
+            if not inv:
                 continue
 
-            analysis = ai_brain.analyze_client_reply(rep["body"], inv, BUSINESS_NAME)
+            settings = get_settings_for_workspace(db, inv.workspace_id)
+            if not settings:
+                continue
+
+            if rep.get("is_bounce"):
+                _clear_pending_draft(inv)
+                inv.status = "NEEDS_HUMAN"
+                inv.ai_notes = f"Email bounced for {inv.customer_email}. Please verify client's email address."
+                db.add(InteractionLog(
+                    invoice_id=inv.id,
+                    direction="INBOUND",
+                    channel="EMAIL",
+                    summary="Email bounce detected",
+                    content=rep.get("body", "")[:500],
+                ))
+                channels.notify_owner(
+                    f"Email Bounced: {inv.invoice_number} ({inv.customer_name})",
+                    f"Delivery to {inv.customer_email} bounced. Update the email address on the invoice page.",
+                    owner_email=settings.owner_email,
+                    business_name=settings.business_name,
+                )
+                db.commit()
+                processed += 1
+                continue
+
+            analysis = ai_brain.analyze_client_reply(rep["body"], inv, settings)
             intent = analysis.get("intent", "NEEDS_HUMAN")
             summary = analysis.get("summary", "Client replied.")
             promised_str = analysis.get("promised_date")
@@ -44,7 +274,7 @@ def process_incoming_replies(db: Session, simulated_replies: list[dict] | None =
                 direction="INBOUND",
                 channel="EMAIL",
                 summary=f"Reply classified: {intent}",
-                content=f"{summary}\n\nOriginal:\n{rep['body'][:500]}",
+                content=f"{summary}\n\nClient said:\n{rep['body'][:600]}",
             ))
 
             if intent in ("PROMISE_TO_PAY", "OUT_OF_OFFICE") and promised_str:
@@ -53,42 +283,53 @@ def process_incoming_replies(db: Session, simulated_replies: list[dict] | None =
                 except ValueError:
                     promised_date = date.today() + timedelta(days=5)
 
+                _clear_pending_draft(inv)
                 inv.status = "PROMISED"
                 inv.snoozed_until = datetime.combine(promised_date, datetime.min.time())
                 inv.ai_notes = f"{summary} (Paused until {promised_date.isoformat()})"
 
                 auto_reply = analysis.get("auto_reply")
                 if auto_reply and intent == "PROMISE_TO_PAY":
-                    channels.send_email(
-                        inv.customer_email,
-                        f"Re: Invoice [{inv.invoice_number}]",
-                        auto_reply,
+                    ok, msg_id, _ = channels.send_email(
+                        to_email=inv.customer_email,
+                        subject=f"Re: Invoice [{inv.invoice_number}]",
+                        body=auto_reply,
+                        business_name=f"{settings.business_name} Billing",
+                        in_reply_to=inv.last_message_id or "",
                     )
-                    db.add(InteractionLog(
-                        invoice_id=inv.id,
-                        direction="OUTBOUND",
-                        channel="EMAIL",
-                        summary="Auto-acknowledged payment promise",
-                        content=auto_reply,
-                    ))
+                    if ok:
+                        if msg_id:
+                            inv.last_message_id = msg_id
+                        db.add(InteractionLog(
+                            invoice_id=inv.id,
+                            direction="OUTBOUND",
+                            channel="EMAIL",
+                            summary="Auto-acknowledged payment promise",
+                            content=auto_reply,
+                        ))
 
             elif intent == "ALREADY_PAID":
+                _clear_pending_draft(inv)
                 inv.status = "NEEDS_HUMAN"
-                inv.ai_notes = f"Client says already paid: {summary}"
+                inv.ai_notes = f"Client claims already paid: {summary}"
                 channels.notify_owner(
                     f"Verify Payment: {inv.invoice_number} ({inv.customer_name})",
                     f"{inv.customer_name} replied claiming invoice {inv.invoice_number} "
                     f"({inv.currency} {inv.amount_due:,.2f}) is already paid.\n\n"
-                    f"Summary: {summary}\n\nCheck your bank and mark as PAID in the dashboard.",
+                    f"Summary: {summary}\n\nCheck your bank/M-Pesa statement and mark PAID in the dashboard.",
+                    owner_email=settings.owner_email,
+                    business_name=settings.business_name,
                 )
 
             else:
+                _clear_pending_draft(inv)
                 inv.status = "NEEDS_HUMAN"
                 inv.ai_notes = f"Escalated ({intent}): {summary}"
                 channels.notify_owner(
-                    f"Human Needed: {inv.invoice_number} ({inv.customer_name})",
-                    f"Client replied with intent [{intent}]. Chasing has been PAUSED.\n\n"
-                    f"Summary: {summary}\n\nMessage:\n{rep['body'][:800]}",
+                    f"Human Needed ({intent}): {inv.invoice_number} ({inv.customer_name})",
+                    f"Automated chasing is PAUSED.\n\nSummary: {summary}\n\nMessage:\n{rep['body'][:800]}",
+                    owner_email=settings.owner_email,
+                    business_name=settings.business_name,
                 )
 
             db.commit()
@@ -100,121 +341,141 @@ def process_incoming_replies(db: Session, simulated_replies: list[dict] | None =
     return processed
 
 
-def _next_stage_for(inv: Invoice) -> int | None:
-    """Determines whether the invoice is ready for the next escalation stage."""
-    days = inv.days_overdue
-    if days < 1:
-        return None
-
-    # Never contact more than once every 4 days unless a promised date just broke
-    if inv.last_contacted_at and (datetime.utcnow() - inv.last_contacted_at).days < 4:
-        return None
-
-    next_stage = inv.escalation_stage + 1
-    if next_stage > 4:
-        return None
-
-    if days >= STAGE_SCHEDULE[next_stage]:
-        return next_stage
-    return None
-
-
-def run_chasing_cycle(db: Session) -> dict:
-    """Main daily workflow: read replies first, then chase eligible overdue invoices."""
-    replies_handled = process_incoming_replies(db)
+def run_chasing_cycle(db: Session, workspace_id: int | None = None, ignore_weekend: bool = False) -> dict:
+    replies_handled = process_incoming_replies(db, workspace_id=workspace_id)
     today = date.today()
-    sent_count = 0
-    escalated_count = 0
-    error_count = 0
 
-    candidates = (
-        db.query(Invoice)
-        .filter(Invoice.status.in_(["OPEN", "PROMISED"]))
-        .all()
-    )
+    if workspace_id is not None:
+        ws = get_settings_for_workspace(db, workspace_id)
+        workspaces = [ws] if ws else []
+    else:
+        workspaces = db.query(BusinessSettings).all()
 
-    for inv in candidates:
-        try:
-            was_broken_promise = False
+    sent_count = queued_count = escalated_count = error_count = 0
 
-            # Respect active payment promises until the day AFTER the promised date
-            if inv.status == "PROMISED":
-                snooze_date = (
-                    inv.snoozed_until.date()
-                    if isinstance(inv.snoozed_until, datetime)
-                    else inv.snoozed_until
-                )
-                if snooze_date and today <= snooze_date:
+    for settings in workspaces:
+        if settings.skip_weekends and not ignore_weekend and today.weekday() >= 5:
+            continue
+
+        candidates = (
+            db.query(Invoice)
+            .filter(Invoice.workspace_id == settings.id, Invoice.status.in_(["OPEN", "PROMISED"]))
+            .all()
+        )
+
+        for inv in candidates:
+            try:
+                was_broken_promise = False
+
+                if inv.status == "PROMISED":
+                    snooze_date = inv.snoozed_date
+                    if snooze_date and today <= snooze_date:
+                        continue
+                    inv.status = "OPEN"
+                    inv.snoozed_until = None
+                    inv.promised_count = (inv.promised_count or 0) + 1
+                    was_broken_promise = True
+                    inv.ai_notes = f"Missed payment promise #{inv.promised_count} (was {snooze_date}). Resuming chase."
+                    if inv.promised_count >= 2:
+                        channels.notify_owner(
+                            f"Repeat Missed Promise ({inv.promised_count}x): {inv.invoice_number}",
+                            f"{inv.customer_name} has now missed {inv.promised_count} promised payment dates "
+                            f"for {inv.currency} {inv.amount_due:,.2f}. Consider a personal phone call.",
+                            owner_email=settings.owner_email,
+                            business_name=settings.business_name,
+                        )
+
+                if settings.send_mode == "review_first" and inv.has_pending_draft:
                     continue
-                inv.status = "OPEN"
-                was_broken_promise = True
-                inv.ai_notes = f"Promised date ({snooze_date}) passed unpaid. Resuming chase."
 
-            next_stage = _next_stage_for(inv)
-            if was_broken_promise and next_stage is None and inv.escalation_stage < 4:
-                next_stage = min(inv.escalation_stage + 1, 4)
+                next_stage = _next_stage_for(inv, settings)
+                if was_broken_promise and next_stage is None and (inv.escalation_stage or 0) < 4:
+                    next_stage = min((inv.escalation_stage or 0) + 1, 4)
 
-            if not next_stage:
-                continue
+                if not next_stage:
+                    if was_broken_promise:
+                        db.commit()
+                    continue
 
-            draft = ai_brain.draft_reminder(inv, next_stage, BUSINESS_NAME, was_broken_promise)
+                draft = ai_brain.draft_reminder(inv, next_stage, settings, was_broken_promise)
+                inv.last_whatsapp_draft = draft.get("whatsapp_body", "")
 
-            # 1. Send Email
-            email_ok = channels.send_email(
-                inv.customer_email,
-                draft["subject"],
-                draft["email_body"],
-            )
-            if email_ok:
-                db.add(InteractionLog(
-                    invoice_id=inv.id,
-                    direction="OUTBOUND",
-                    channel="EMAIL",
-                    summary=f"Sent Stage {next_stage} Email",
-                    content=f"Subject: {draft['subject']}\n\n{draft['email_body']}",
-                ))
+                if settings.send_mode == "review_first":
+                    inv.pending_subject = draft["subject"]
+                    inv.pending_email_body = draft["email_body"]
+                    inv.pending_whatsapp_body = draft["whatsapp_body"]
+                    inv.pending_stage = next_stage
+                    inv.pending_is_broken_promise = was_broken_promise
+                    db.commit()
+                    queued_count += 1
+                else:
+                    ok, _ = _deliver_reminder(
+                        db, inv, settings, next_stage,
+                        draft["subject"], draft["email_body"], draft["whatsapp_body"],
+                    )
+                    db.commit()
+                    if ok:
+                        sent_count += 1
+                        if next_stage == 4:
+                            escalated_count += 1
+                    else:
+                        error_count += 1
 
-            # 2. Send WhatsApp from Stage 2 onward if phone number exists
-            if next_stage >= 2 and inv.customer_phone:
-                wa_ok = channels.send_whatsapp(inv.customer_phone, draft["whatsapp_body"])
-                if wa_ok:
-                    db.add(InteractionLog(
-                        invoice_id=inv.id,
-                        direction="OUTBOUND",
-                        channel="WHATSAPP",
-                        summary=f"Sent Stage {next_stage} WhatsApp",
-                        content=draft["whatsapp_body"],
-                    ))
+                time.sleep(1.2)
 
-            inv.escalation_stage = next_stage
-            inv.last_contacted_at = datetime.utcnow()
-
-            # 3. On Stage 4, alert the business owner to step in if still unpaid
-            if next_stage == 4:
-                inv.status = "NEEDS_HUMAN"
-                inv.ai_notes = "Final Stage 4 reminder sent. Owner review recommended."
-                channels.notify_owner(
-                    f"Final Notice Sent: {inv.invoice_number} ({inv.customer_name})",
-                    f"Sent final Stage 4 reminder for {inv.currency} {inv.amount_due:,.2f} "
-                    f"({inv.days_overdue} days overdue). Consider calling the client directly.",
-                )
-                escalated_count += 1
-
-            # Commit immediately per invoice so sent reminders are never lost or duplicated
-            db.commit()
-            sent_count += 1
-
-            # Gentle pacing between API calls to avoid free-tier burst spikes
-            time.sleep(1.5)
-
-        except Exception as exc:
-            db.rollback()
-            error_count += 1
-            print(f"[ERROR] Failed chasing invoice {inv.invoice_number}: {exc}")
+            except Exception as exc:
+                db.rollback()
+                error_count += 1
+                print(f"[ERROR] Failed chasing {inv.invoice_number}: {exc}")
 
     return {
         "replies_handled": replies_handled,
         "reminders_sent": sent_count,
+        "drafts_queued": queued_count,
         "escalated_to_owner": escalated_count,
         "errors": error_count,
     }
+
+
+def send_weekly_digest(db: Session, workspace_id: int) -> tuple[bool, str]:
+    settings = get_settings_for_workspace(db, workspace_id)
+    if not settings or not settings.owner_email:
+        return False, "Set your Owner Alert Email inside Settings first."
+
+    cutoff = datetime.utcnow() - timedelta(days=7)
+    all_invs = db.query(Invoice).filter(Invoice.workspace_id == workspace_id).all()
+
+    paid_this_week = [i for i in all_invs if i.status == "PAID" and i.paid_at and i.paid_at >= cutoff]
+    overdue_open = [i for i in all_invs if i.status in ("OPEN", "PROMISED", "NEEDS_HUMAN") and i.days_overdue > 0]
+    promised = [i for i in all_invs if i.status == "PROMISED"]
+    needs_human = [i for i in all_invs if i.status == "NEEDS_HUMAN"]
+    pending_review = [i for i in all_invs if i.has_pending_draft]
+
+    rec_str = format_currency_totals(group_totals_by_currency(paid_this_week), settings.default_currency)
+    out_str = format_currency_totals(group_totals_by_currency(overdue_open), settings.default_currency)
+    prom_str = format_currency_totals(group_totals_by_currency(promised), settings.default_currency)
+
+    subject = f"Weekly Cash-Recovery Report — {settings.business_name} ({date.today().isoformat()})"
+    body_lines = [
+        "Hi,",
+        "",
+        f"Here is your 7-day accounts-receivable summary for {settings.business_name}:",
+        "",
+        f"• Recovered (last 7 days): {rec_str} ({len(paid_this_week)} invoice(s))",
+        f"• Promised to pay: {prom_str} ({len(promised)} invoice(s))",
+        f"• Total overdue outstanding: {out_str} ({len(overdue_open)} invoice(s))",
+        f"• Needs your attention: {len(needs_human)} invoice(s)",
+        f"• Drafts awaiting approval: {len(pending_review)} invoice(s)",
+        "",
+    ]
+    if needs_human:
+        body_lines.append("Invoices needing you:")
+        for inv in needs_human[:10]:
+            body_lines.append(f"  - {inv.invoice_number} ({inv.customer_name}): {inv.currency} {inv.amount_due:,.2f} — {inv.ai_notes}")
+        body_lines.append("")
+    body_lines.append("Keep cash flowing,\nYour Invoice Chaser Agent")
+
+    ok, err = channels.send_digest_email(settings.owner_email, settings.business_name, subject, "\n".join(body_lines))
+    if not ok:
+        return False, f"Failed to send digest: {err}"
+    return True, f"Weekly digest sent to {settings.owner_email}."

@@ -1,0 +1,275 @@
+{% from "_currency_picker.html" import currency_picker, currency_picker_script %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ inv.invoice_number }} — {{ settings.business_name }}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+
+  {% set stage_names = {
+    0: 'Not reminded yet',
+    1: '1st: Gentle check-in',
+    2: '2nd: Friendly follow-up',
+    3: '3rd: Firm notice',
+    4: '4th: Final notice'
+  } %}
+
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-20">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <a href="/" class="text-sm font-medium text-slate-500 hover:text-slate-900">← Dashboard</a>
+        <span class="text-slate-300">/</span>
+        <div>
+          <span class="font-bold text-slate-900">{{ inv.customer_name }}</span>
+          <span class="text-xs text-slate-500 ml-1.5">{{ inv.invoice_number }}</span>
+        </div>
+        {% if inv.status == 'PAID' %}
+          <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-100 text-emerald-800">Paid</span>
+        {% elif inv.status == 'PROMISED' %}
+          <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-blue-100 text-blue-800">Promised ({{ inv.snoozed_date }})</span>
+        {% elif inv.status == 'NEEDS_HUMAN' %}
+          <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-rose-100 text-rose-800">Needs Your Reply</span>
+        {% elif inv.status == 'PAUSED' %}
+          <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-slate-200 text-slate-700">Paused</span>
+        {% else %}
+          <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-amber-100 text-amber-800">Following Up</span>
+        {% endif %}
+      </div>
+
+      <div class="flex items-center gap-2 flex-wrap">
+        {% if wa_link and inv.status != 'PAID' %}
+        <a href="{{ wa_link }}" target="_blank" rel="noopener"
+           class="px-3 py-1.5 text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-100">
+          Send WhatsApp Nudge
+        </a>
+        {% endif %}
+        {% if inv.status != 'PAID' %}
+        <form action="/invoices/{{ inv.id }}/status" method="post">
+          <input type="hidden" name="new_status" value="PAID" />
+          <button class="px-3 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700">Mark Paid</button>
+        </form>
+        <form action="/invoices/{{ inv.id }}/status" method="post">
+          <input type="hidden" name="new_status" value="{{ 'OPEN' if inv.status in ('PAUSED', 'NEEDS_HUMAN') else 'PAUSED' }}" />
+          <button class="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50">
+            {{ 'Resume Follow-Ups' if inv.status in ('PAUSED', 'NEEDS_HUMAN') else 'Pause Follow-Ups' }}
+          </button>
+        </form>
+        {% else %}
+        <form action="/invoices/{{ inv.id }}/status" method="post">
+          <input type="hidden" name="new_status" value="OPEN" />
+          <button class="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50">Reopen Invoice</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+    {% if msg %}
+    <div class="px-4 py-3 rounded-xl text-sm border
+      {% if msg_type == 'error' %}bg-rose-50 text-rose-800 border-rose-200
+      {% elif msg_type == 'info' %}bg-blue-50 text-blue-800 border-blue-200
+      {% else %}bg-emerald-50 text-emerald-800 border-emerald-200{% endif %}">
+      {{ msg }}
+    </div>
+    {% endif %}
+
+    <!-- Plain-English Summary Strip -->
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+      <div class="bg-white p-4 rounded-xl border border-slate-200">
+        <div class="text-slate-400">Amount Due</div>
+        <div class="text-base font-bold text-slate-900 mt-0.5">{{ inv.currency }} {{ "{:,.2f}".format(inv.amount_due) }}</div>
+      </div>
+      <div class="bg-white p-4 rounded-xl border border-slate-200">
+        <div class="text-slate-400">Due Date</div>
+        <div class="text-base font-bold {% if inv.days_overdue > 0 and inv.status != 'PAID' %}text-rose-600{% else %}text-slate-900{% endif %} mt-0.5">
+          {{ inv.due_date }}
+        </div>
+        <div class="text-[11px] text-slate-500">
+          {% if inv.status == 'PAID' %}Settled{% elif inv.days_overdue > 0 %}{{ inv.days_overdue }} days overdue{% else %}Not overdue yet{% endif %}
+        </div>
+      </div>
+      <div class="bg-white p-4 rounded-xl border border-slate-200">
+        <div class="text-slate-400">Follow-Up Stage</div>
+        <div class="text-sm font-bold text-slate-900 mt-1">{{ stage_names.get(inv.escalation_stage, 'Stage ' ~ inv.escalation_stage) }}</div>
+        <div class="text-[11px] text-slate-500">{{ inv.escalation_stage }} of 4 sent</div>
+      </div>
+      <div class="bg-white p-4 rounded-xl border border-slate-200">
+        <div class="text-slate-400">AI Assistant Note</div>
+        <div class="text-xs font-medium text-slate-700 mt-1 leading-snug">{{ inv.ai_notes or 'Monitoring normally — no issues.' }}</div>
+      </div>
+    </div>
+
+    {% if inv.has_pending_draft %}
+    <section class="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-indigo-950">Reminder {{ inv.pending_stage }} of 4 — Ready for Your Approval</h2>
+          <p class="text-xs text-indigo-700">Edit any word below, then click Approve & Send.</p>
+        </div>
+        <form action="/invoices/{{ inv.id }}/discard-draft" method="post">
+          <button class="text-xs text-slate-500 hover:text-rose-600">Discard Draft</button>
+        </form>
+      </div>
+      <form action="/invoices/{{ inv.id }}/approve-draft" method="post" class="space-y-2.5">
+        <input name="subject" value="{{ inv.pending_subject }}" required
+               class="w-full px-3 py-2 text-sm font-medium bg-white border border-slate-300 rounded-lg" />
+        <textarea name="email_body" rows="5" required
+                  class="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg">{{ inv.pending_email_body }}</textarea>
+        <input type="hidden" name="whatsapp_body" value="{{ inv.pending_whatsapp_body or '' }}" />
+        <div class="flex justify-end">
+          <button class="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+            Approve & Send Now
+          </button>
+        </div>
+      </form>
+    </section>
+    {% endif %}
+
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <!-- Left Column: Edit Details & Manual Personal Email -->
+      <div class="space-y-6">
+        <form action="/invoices/{{ inv.id }}/update" method="post" class="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between border-b pb-2">
+            <h2 class="text-sm font-bold text-slate-900">Invoice & Client Details</h2>
+            <span class="text-[11px] text-slate-400">Source: {{ inv.source }}</span>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Client Name *</label>
+            <input name="customer_name" value="{{ inv.customer_name }}" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Client Email *</label>
+              <input name="customer_email" type="email" value="{{ inv.customer_email }}" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">WhatsApp / Phone</label>
+              <input name="customer_phone" value="{{ inv.customer_phone or '' }}" placeholder="254712345678" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Amount Due *</label>
+              <input name="amount_due" value="{{ '{:.2f}'.format(inv.amount_due) }}" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Currency</label>
+              {{ currency_picker('currency', inv.currency or settings.default_currency or 'USD') }}
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Due Date *</label>
+            <input name="due_date" type="date" value="{{ inv.due_date.isoformat() if inv.due_date else '' }}" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Online Payment Link</label>
+            <input name="payment_link" value="{{ inv.payment_link or '' }}" placeholder="https://pay.stripe.com/..." class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Payment Instructions Override</label>
+            <textarea name="payment_instructions" rows="2" placeholder="Leave blank to use default instructions from Settings" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg">{{ inv.payment_instructions or '' }}</textarea>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Private Note for AI (guides tone; never shown verbatim to client)</label>
+            <textarea name="client_notes" rows="2" placeholder="e.g. Long-time VIP client — keep every email extra warm" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg">{{ inv.client_notes or '' }}</textarea>
+          </div>
+
+          <div class="flex items-center justify-between pt-2 border-t">
+            <button type="button" onclick="if(confirm('Permanently delete invoice {{ inv.invoice_number }}?')) document.getElementById('delete-inv-form').submit();"
+                    class="text-xs font-medium text-rose-600 hover:underline">
+              Delete Invoice
+            </button>
+            <button class="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">
+              Save Changes
+            </button>
+          </div>
+        </form>
+
+        <form id="delete-inv-form" action="/invoices/{{ inv.id }}/delete" method="post" class="hidden"></form>
+
+        <!-- Manual Personal Email -->
+        <form action="/invoices/{{ inv.id }}/send-custom" method="post" class="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+          <div class="flex items-center justify-between border-b pb-2">
+            <div>
+              <h2 class="text-sm font-bold text-slate-900">Send a Personal Email</h2>
+              <p class="text-[11px] text-slate-500">Replies automatically stay inside this invoice's thread.</p>
+            </div>
+            {% if dry_run %}
+              <span class="px-2 py-0.5 text-[10px] font-semibold rounded bg-amber-100 text-amber-800">Practice Mode</span>
+            {% endif %}
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Subject</label>
+            <input name="subject" value="{{ default_subject }}" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Message</label>
+            <textarea name="body" rows="4" required placeholder="Write a personal note to {{ inv.customer_name }}..." class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"></textarea>
+          </div>
+          <div class="flex justify-end">
+            <button class="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+              Send Email Now
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Right Column: Easy-to-Read Conversation & Activity Timeline -->
+      <div class="bg-white border border-slate-200 rounded-2xl p-5">
+        <div class="flex items-center justify-between border-b pb-2.5 mb-4">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">Conversation & Activity History ({{ inv.logs|length }})</h2>
+            <p class="text-[11px] text-slate-500">Every reminder sent, client reply received, and status update.</p>
+          </div>
+          <span class="text-[11px] text-slate-400">Newest first</span>
+        </div>
+
+        {% if inv.logs %}
+        <div class="space-y-3 max-h-[760px] overflow-y-auto pr-1">
+          {% for log in inv.logs|reverse %}
+          <div class="p-3.5 rounded-xl border text-xs
+            {% if log.direction == 'INBOUND' %}bg-blue-50/70 border-blue-200
+            {% elif log.direction == 'OUTBOUND' %}bg-slate-50 border-slate-200
+            {% else %}bg-amber-50/50 border-amber-200{% endif %}">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <div class="flex items-center gap-1.5">
+                <span class="px-1.5 py-0.5 text-[10px] font-bold rounded
+                  {% if log.direction == 'INBOUND' %}bg-blue-100 text-blue-800
+                  {% elif log.direction == 'OUTBOUND' %}bg-slate-200 text-slate-800
+                  {% else %}bg-amber-100 text-amber-800{% endif %}">
+                  {% if log.direction == 'INBOUND' %}Client Replied{% elif log.direction == 'OUTBOUND' %}Sent ({{ log.channel }}){% else %}System Update{% endif %}
+                </span>
+                <span class="font-semibold text-slate-900">{{ log.summary }}</span>
+              </div>
+              <span class="text-[10px] text-slate-400">
+                {{ log.created_at.strftime('%Y-%m-%d %H:%M UTC') if log.created_at else '' }}
+              </span>
+            </div>
+            <pre class="whitespace-pre-wrap font-sans text-slate-700 leading-relaxed">{{ log.content }}</pre>
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="py-12 text-center space-y-1.5">
+          <div class="text-xs font-semibold text-slate-600">No activity yet</div>
+          <p class="text-xs text-slate-400 max-w-xs mx-auto">Once you run a reminder cycle or send a personal message, the full conversation appears here.</p>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </main>
+
+  {{ currency_picker_script() }}
+</body>
+</html>

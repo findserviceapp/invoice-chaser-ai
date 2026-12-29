@@ -1,0 +1,218 @@
+{% from "_currency_picker.html" import currency_picker, currency_picker_script %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Settings — {{ settings.business_name }}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-20">
+    <div class="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
+      <a href="/" class="text-sm font-medium text-slate-600 hover:text-slate-900">← Back to Dashboard</a>
+      <span class="font-bold text-slate-900">Workspace Settings</span>
+      <span class="text-xs text-slate-400">{{ user.email }}</span>
+    </div>
+  </header>
+
+  <main class="max-w-4xl mx-auto px-4 py-6 space-y-6">
+    {% if msg %}
+    <div class="px-4 py-3 rounded-xl text-sm border flex items-center justify-between
+      {% if msg_type == 'error' %}bg-rose-50 text-rose-800 border-rose-200
+      {% else %}bg-emerald-50 text-emerald-800 border-emerald-200{% endif %}">
+      <span>{{ msg }}</span>
+      <a href="/" class="text-xs font-semibold underline">Return to Dashboard →</a>
+    </div>
+    {% endif %}
+
+    <!-- Plain-English Connection & Autopilot Status -->
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+      <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+        <div class="text-slate-400">Autopilot</div>
+        <div class="font-bold mt-0.5 text-indigo-600">
+          {{ 'Instant + Every ' ~ autopilot_minutes ~ 'm' if autopilot_minutes > 0 else 'Instant on Upload' }}
+        </div>
+      </div>
+      <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+        <div class="text-slate-400">Sending Status</div>
+        <div class="font-bold mt-0.5 {% if dry_run %}text-amber-600{% else %}text-emerald-600{% endif %}">
+          {{ 'Practice Mode' if dry_run else 'Live Mode' }}
+        </div>
+      </div>
+      <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+        <div class="text-slate-400">Email Engine</div>
+        <div class="font-bold mt-0.5 {% if email_configured %}text-emerald-600{% else %}text-amber-600{% endif %}">
+          {{ 'Connected' if email_configured else 'Needs Setup' }}
+        </div>
+      </div>
+      <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+        <div class="text-slate-400">WhatsApp</div>
+        <div class="font-bold mt-0.5 text-emerald-600">{{ 'Auto API' if wa_api_enabled else '1-Click Links' }}</div>
+      </div>
+    </div>
+
+    <!-- Main Workspace Form -->
+    <form action="/settings" method="post" class="bg-white border border-slate-200 rounded-2xl p-6 space-y-8 shadow-sm">
+
+      <!-- Section 1: Business Identity & Payment Info -->
+      <section class="space-y-4">
+        <div class="border-b pb-2.5">
+          <h2 class="text-sm font-bold text-slate-900">1. Business Identity & How Clients Pay You</h2>
+          <p class="text-xs text-slate-500 mt-0.5">This information appears in every reminder email so clients immediately recognize you and know how to pay.</p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Business Name</label>
+            <input name="business_name" value="{{ settings.business_name }}" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Your Alert Email</label>
+            <input name="owner_email" type="email" value="{{ settings.owner_email or '' }}" placeholder="owner@yourbusiness.com" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <p class="text-[11px] text-slate-400 mt-1">Where we alert you if a client disputes an invoice or an email bounces.</p>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Email Sign-Off Name</label>
+            <input name="email_signature_name" value="{{ settings.email_signature_name }}" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Phone in Signature <span class="text-slate-400 font-normal">(optional)</span></label>
+            <input name="email_signature_phone" value="{{ settings.email_signature_phone or '' }}" placeholder="+254 700 000 000" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Default Currency</label>
+            {{ currency_picker('default_currency', settings.default_currency or 'USD') }}
+          </div>
+          <div class="sm:col-span-2">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Default Payment Instructions (M-Pesa / Bank / Payment Link)</label>
+            <textarea name="default_payment_instructions" rows="2" placeholder="e.g. M-Pesa Paybill 123456, Account: Your Invoice # — or Bank Name / Account #"
+                      class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg">{{ settings.default_payment_instructions or '' }}</textarea>
+            <p class="text-[11px] text-slate-400 mt-1">Included automatically whenever an invoice does not have its own online payment link.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Safety & Tone -->
+      <section class="space-y-4">
+        <div class="border-b pb-2.5">
+          <h2 class="text-sm font-bold text-slate-900">2. Autopilot Mode & AI Tone</h2>
+          <p class="text-xs text-slate-500 mt-0.5">In both modes, reminders trigger automatically the moment you add or upload an overdue invoice.</p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="p-4 rounded-xl border cursor-pointer flex items-start gap-3 transition
+            {% if settings.send_mode == 'review_first' %}border-indigo-500 bg-indigo-50/40{% else %}border-slate-200 hover:border-slate-300{% endif %}">
+            <input type="radio" name="send_mode" value="review_first" {% if settings.send_mode == 'review_first' %}checked{% endif %} class="mt-0.5" />
+            <div>
+              <div class="text-xs font-bold text-slate-900">Review First <span class="ml-1 px-1.5 py-0.5 text-[10px] rounded bg-indigo-100 text-indigo-800">Recommended</span></div>
+              <p class="text-[11px] text-slate-600 mt-0.5 leading-relaxed">AI drafts reminders immediately on upload and waits in your dashboard for 1-click approval.</p>
+            </div>
+          </label>
+          <label class="p-4 rounded-xl border cursor-pointer flex items-start gap-3 transition
+            {% if settings.send_mode == 'auto_send' %}border-indigo-500 bg-indigo-50/40{% else %}border-slate-200 hover:border-slate-300{% endif %}">
+            <input type="radio" name="send_mode" value="auto_send" {% if settings.send_mode == 'auto_send' %}checked{% endif %} class="mt-0.5" />
+            <div>
+              <div class="text-xs font-bold text-slate-900">Auto-Send (Hands-Free)</div>
+              <p class="text-[11px] text-slate-600 mt-0.5 leading-relaxed">Reminders send automatically the moment an invoice is overdue, pausing if the client replies or pays.</p>
+            </div>
+          </label>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Brand Tone</label>
+          <select name="tone_style" class="w-full sm:w-80 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+            <option value="gentle" {% if settings.tone_style == 'gentle' %}selected{% endif %}>Gentle & Relationship-First (best for agencies & repeat clients)</option>
+            <option value="balanced" {% if settings.tone_style == 'balanced' %}selected{% endif %}>Balanced Professional (polite, clear, and direct)</option>
+            <option value="firm" {% if settings.tone_style == 'firm' %}selected{% endif %}>Direct & Firm (best for high-volume B2B)</option>
+          </select>
+        </div>
+      </section>
+
+      <!-- Section 3: Follow-Up Schedule -->
+      <section class="space-y-4">
+        <div class="border-b pb-2.5">
+          <h2 class="text-sm font-bold text-slate-900">3. 4-Stage Reminder Schedule</h2>
+          <p class="text-xs text-slate-500 mt-0.5">How many days after an invoice's due date each reminder triggers automatically.</p>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">1st: Gentle (Day)</label>
+            <input type="number" name="stage1_days" value="{{ settings.stage1_days }}" min="0" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">2nd: Follow-up</label>
+            <input type="number" name="stage2_days" value="{{ settings.stage2_days }}" min="1" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">3rd: Firm</label>
+            <input type="number" name="stage3_days" value="{{ settings.stage3_days }}" min="2" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">4th: Final</label>
+            <input type="number" name="stage4_days" value="{{ settings.stage4_days }}" min="3" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">Min Gap (Days)</label>
+            <input type="number" name="min_gap_days" value="{{ settings.min_gap_days }}" min="1" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+        </div>
+
+        <div class="flex flex-col sm:flex-row gap-4 pt-1">
+          <label class="flex items-center gap-2 text-xs text-slate-700">
+            <input type="checkbox" name="skip_weekends" value="true" {% if settings.skip_weekends %}checked{% endif %} class="rounded" />
+            Don't send scheduled Autopilot reminders on weekends (Sat & Sun)
+          </label>
+          <label class="flex items-center gap-2 text-xs text-slate-700">
+            <input type="checkbox" name="show_demo_tools" value="true" {% if settings.show_demo_tools %}checked{% endif %} class="rounded" />
+            Always show Test Sandbox (sample invoices & reply simulator) on dashboard
+          </label>
+        </div>
+      </section>
+
+      <div class="flex items-center justify-between pt-4 border-t">
+        <a href="/" class="text-xs font-medium text-slate-500 hover:text-slate-900">Cancel</a>
+        <button class="px-5 py-2.5 text-sm font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">Save Settings</button>
+      </div>
+    </form>
+
+    <!-- Weekly Cash-Recovery Digest -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h3 class="text-sm font-bold text-slate-900">Weekly Cash-Recovery Summary</h3>
+        <p class="text-xs text-slate-500 mt-0.5">Sends a concise 7-day report of cash collected, promised dates, and stuck invoices to your Alert Email.</p>
+      </div>
+      <form action="/api/send-digest" method="post">
+        <button class="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">Send Test Report Now</button>
+      </form>
+    </div>
+
+    <!-- Change Account Password -->
+    <form action="/settings/password" method="post" class="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+      <h3 class="text-sm font-bold text-slate-900 border-b pb-2">Account Security — Change Password</h3>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Current Password</label>
+          <input name="current_password" type="password" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">New Password (8+ chars)</label>
+          <input name="new_password" type="password" minlength="8" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Confirm New Password</label>
+          <input name="confirm_password" type="password" minlength="8" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        </div>
+      </div>
+      <div class="flex justify-end">
+        <button class="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">Update Password</button>
+      </div>
+    </form>
+  </main>
+  {{ currency_picker_script() }}
+</body>
+</html>

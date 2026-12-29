@@ -1,0 +1,388 @@
+{% macro currency_picker(field_name='currency', selected='USD', id_prefix='curr') %}
+{% set current = (selected or 'USD')|upper %}
+<div class="relative currency-picker" data-currency-picker data-selected="{{ current }}">
+  <input type="hidden" name="{{ field_name }}" value="{{ current }}" data-cp-input />
+
+  <!-- Trigger Button -->
+  <button type="button" data-cp-trigger
+          aria-haspopup="listbox" aria-expanded="false"
+          class="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg flex items-center justify-between gap-2 text-left hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900">
+    <span class="truncate flex items-center gap-1.5" data-cp-label>
+      <span class="font-semibold text-slate-900">{{ current }}</span>
+    </span>
+    <svg class="w-4 h-4 text-slate-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+    </svg>
+  </button>
+
+  <!-- Dropdown Panel -->
+  <div data-cp-panel
+       class="hidden absolute left-0 right-0 mt-1 z-50 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden min-w-[240px]">
+    <div class="p-2 border-b border-slate-100 bg-slate-50/70">
+      <input type="text" data-cp-search autocomplete="off" spellcheck="false"
+             placeholder="Search currency (e.g. KES, doller, shiling)..."
+             class="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900" />
+    </div>
+    <ul data-cp-list role="listbox" class="max-h-56 overflow-y-auto py-1 text-sm divide-y divide-slate-50"></ul>
+  </div>
+</div>
+{% endmacro %}
+
+
+{% macro currency_picker_script() %}
+<script>
+(function () {
+  if (window.__currencyPickerLoaded) return;
+  window.__currencyPickerLoaded = true;
+
+  // Ordered list: #1 USD (default), #2 KES, followed by major global & regional currencies
+  const CURRENCIES = [
+    { code: "USD", name: "US Dollar", symbol: "$", kw: "united states america usa bucks greenback" },
+    { code: "KES", name: "Kenyan Shilling", symbol: "KSh", kw: "kenya ksh bob nairobi east africa" },
+    { code: "EUR", name: "Euro", symbol: "€", kw: "europe eurozone eu france germany italy spain netherlands ireland" },
+    { code: "GBP", name: "British Pound Sterling", symbol: "£", kw: "uk united kingdom britain england london quid" },
+    { code: "UGX", name: "Ugandan Shilling", symbol: "USh", kw: "uganda kampala ush east africa" },
+    { code: "TZS", name: "Tanzanian Shilling", symbol: "TSh", kw: "tanzania dar es salaam tsh east africa" },
+    { code: "ZAR", name: "South African Rand", symbol: "R", kw: "south africa johannesburg cape town" },
+    { code: "NGN", name: "Nigerian Naira", symbol: "₦", kw: "nigeria lagos abuja" },
+    { code: "GHS", name: "Ghanaian Cedi", symbol: "₵", kw: "ghana accra" },
+    { code: "RWF", name: "Rwandan Franc", symbol: "RF", kw: "rwanda kigali east africa" },
+    { code: "AED", name: "UAE Dirham", symbol: "د.إ", kw: "dubai abu dhabi united arab emirates" },
+    { code: "CAD", name: "Canadian Dollar", symbol: "CA$", kw: "canada toronto loonie" },
+    { code: "AUD", name: "Australian Dollar", symbol: "A$", kw: "australia sydney aussie" },
+    { code: "CHF", name: "Swiss Franc", symbol: "CHF", kw: "switzerland zurich geneva" },
+    { code: "JPY", name: "Japanese Yen", symbol: "¥", kw: "japan tokyo" },
+    { code: "CNY", name: "Chinese Yuan Renminbi", symbol: "¥", kw: "china rmb beijing shanghai" },
+    { code: "INR", name: "Indian Rupee", symbol: "₹", kw: "india mumbai delhi" },
+    { code: "SGD", name: "Singapore Dollar", symbol: "S$", kw: "singapore" },
+    { code: "NZD", name: "New Zealand Dollar", symbol: "NZ$", kw: "new zealand kiwi" },
+    { code: "HKD", name: "Hong Kong Dollar", symbol: "HK$", kw: "hong kong" },
+    { code: "SAR", name: "Saudi Riyal", symbol: "SAR", kw: "saudi arabia riyadh" },
+    { code: "QAR", name: "Qatari Riyal", symbol: "QAR", kw: "qatar doha" },
+    { code: "KWD", name: "Kuwaiti Dinar", symbol: "KD", kw: "kuwait" },
+    { code: "EGP", name: "Egyptian Pound", symbol: "E£", kw: "egypt cairo" },
+    { code: "ETB", name: "Ethiopian Birr", symbol: "Br", kw: "ethiopia addis ababa" },
+    { code: "XOF", name: "West African CFA Franc", symbol: "CFA", kw: "senegal ivory coast cote divoire benin togo mali" },
+    { code: "XAF", name: "Central African CFA Franc", symbol: "FCFA", kw: "cameroon gabon congo chad" },
+    { code: "MAD", name: "Moroccan Dirham", symbol: "MAD", kw: "morocco casablanca" },
+    { code: "BWP", name: "Botswana Pula", symbol: "P", kw: "botswana gaborone" },
+    { code: "ZMW", name: "Zambian Kwacha", symbol: "ZK", kw: "zambia lusaka" },
+    { code: "MUR", name: "Mauritian Rupee", symbol: "₨", kw: "mauritius" },
+    { code: "BRL", name: "Brazilian Real", symbol: "R$", kw: "brazil sao paulo" },
+    { code: "MXN", name: "Mexican Peso", symbol: "MX$", kw: "mexico" },
+    { code: "SEK", name: "Swedish Krona", symbol: "kr", kw: "sweden stockholm" },
+    { code: "NOK", name: "Norwegian Krone", symbol: "kr", kw: "norway oslo" },
+    { code: "DKK", name: "Danish Krone", symbol: "kr", kw: "denmark copenhagen" },
+    { code: "PLN", name: "Polish Zloty", symbol: "zł", kw: "poland warsaw" },
+    { code: "TRY", name: "Turkish Lira", symbol: "₺", kw: "turkey turkiye istanbul" },
+    { code: "KRW", name: "South Korean Won", symbol: "₩", kw: "korea seoul" },
+    { code: "IDR", name: "Indonesian Rupiah", symbol: "Rp", kw: "indonesia jakarta" },
+    { code: "MYR", name: "Malaysian Ringgit", symbol: "RM", kw: "malaysia kuala lumpur" },
+    { code: "PHP", name: "Philippine Peso", symbol: "₱", kw: "philippines manila" },
+    { code: "THB", name: "Thai Baht", symbol: "฿", kw: "thailand bangkok" },
+    { code: "VND", name: "Vietnamese Dong", symbol: "₫", kw: "vietnam" },
+    { code: "PKR", name: "Pakistani Rupee", symbol: "₨", kw: "pakistan" },
+    { code: "ILS", name: "Israeli New Shekel", symbol: "₪", kw: "israel tel aviv" },
+    { code: "CZK", name: "Czech Koruna", symbol: "Kč", kw: "czechia czech republic prague" },
+    { code: "HUF", name: "Hungarian Forint", symbol: "Ft", kw: "hungary budapest" },
+    { code: "ARS", name: "Argentine Peso", symbol: "AR$", kw: "argentina" },
+    { code: "CLP", name: "Chilean Peso", symbol: "CL$", kw: "chile" },
+    { code: "COP", name: "Colombian Peso", symbol: "CO$", kw: "colombia" },
+    { code: "BHD", name: "Bahraini Dinar", symbol: "BD", kw: "bahrain" },
+    { code: "OMR", name: "Omani Rial", symbol: "OMR", kw: "oman" }
+  ];
+
+  // Damerau-Levenshtein distance (catches typos + swapped letters like "kse" -> "kes", "doller" -> "dollar")
+  function editDistance(a, b) {
+    const m = a.length, n = b.length;
+    if (!m) return n;
+    if (!n) return m;
+    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+          dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + cost);
+        }
+      }
+    }
+    return dp[m][n];
+  }
+
+  function isSubsequence(q, text) {
+    let qi = 0;
+    for (let ti = 0; ti < text.length && qi < q.length; ti++) {
+      if (text[ti] === q[qi]) qi++;
+    }
+    return qi === q.length;
+  }
+
+  function scoreToken(token, item) {
+    const code = item.code.toLowerCase();
+    const sym = item.symbol.toLowerCase();
+    const words = (item.name + " " + item.kw).toLowerCase().split(/\s+/);
+
+    if (token === code) return { score: 1000, fuzzy: false };
+    if (code.startsWith(token)) return { score: 920, fuzzy: false };
+    if (token === sym) return { score: 880, fuzzy: false };
+
+    let best = 0;
+    let isFuzzy = false;
+
+    for (const w of words) {
+      if (w === token) return { score: 860, fuzzy: false };
+      if (w.startsWith(token)) {
+        if (780 > best) { best = 780; isFuzzy = false; }
+      } else if (token.length >= 2 && w.includes(token)) {
+        if (680 > best) { best = 680; isFuzzy = false; }
+      }
+    }
+
+    if (best > 0) return { score: best, fuzzy: false };
+
+    // Fuzzy typo matching on 3-letter ISO code (e.g. "kse" -> "kes", "uds" -> "usd")
+    if (token.length >= 2 && token.length <= 4) {
+      const dCode = editDistance(token, code);
+      if (dCode === 1) return { score: 620, fuzzy: true };
+    }
+
+    // Fuzzy typo & partial-word matching on name and country keywords
+    if (token.length >= 3) {
+      const maxDist = token.length <= 4 ? 1 : 2;
+      for (const w of words) {
+        if (w.length < 3) continue;
+        const dFull = editDistance(token, w);
+        const prefixLen = Math.min(w.length, token.length + 1);
+        const dPrefix = editDistance(token, w.slice(0, prefixLen));
+        const d = Math.min(dFull, dPrefix);
+        if (d <= maxDist) {
+          const s = 560 - d * 140 - Math.abs(w.length - token.length) * 4;
+          if (s > best) { best = s; isFuzzy = true; }
+        }
+      }
+      if (best === 0 && isSubsequence(token, code + " " + item.name.toLowerCase())) {
+        best = 260;
+        isFuzzy = true;
+      }
+    }
+
+    return { score: best, fuzzy: isFuzzy };
+  }
+
+  function searchCurrencies(rawQuery) {
+    const q = (rawQuery || "").trim().toLowerCase();
+    if (!q) return CURRENCIES.map((item, idx) => ({ item, idx, score: 1, fuzzy: false }));
+
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const matches = [];
+
+    CURRENCIES.forEach((item, idx) => {
+      let total = 0;
+      let matchedTokens = 0;
+      let anyFuzzy = false;
+
+      for (const t of tokens) {
+        const res = scoreToken(t, item);
+        if (res.score > 0) {
+          total += res.score;
+          matchedTokens++;
+          if (res.fuzzy) anyFuzzy = true;
+        }
+      }
+
+      if (matchedTokens > 0) {
+        const allMatchedBonus = matchedTokens === tokens.length ? 300 : 0;
+        matches.push({ item, idx, score: total + allMatchedBonus, fuzzy: anyFuzzy });
+      }
+    });
+
+    // Highest match score first; ties preserve default priority (USD #1, KES #2, ...)
+    matches.sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+    return matches;
+  }
+
+  function findCurrency(code) {
+    const upper = (code || "USD").toUpperCase();
+    return CURRENCIES.find(c => c.code === upper) || { code: upper, name: upper, symbol: upper, kw: "" };
+  }
+
+  function initPicker(root) {
+    if (root.dataset.cpReady) return;
+    root.dataset.cpReady = "1";
+
+    const hidden = root.querySelector("[data-cp-input]");
+    const trigger = root.querySelector("[data-cp-trigger]");
+    const labelEl = root.querySelector("[data-cp-label]");
+    const panel = root.querySelector("[data-cp-panel]");
+    const search = root.querySelector("[data-cp-search]");
+    const list = root.querySelector("[data-cp-list]");
+
+    let activeIndex = 0;
+    let currentMatches = [];
+
+    function renderSelected(code) {
+      const c = findCurrency(code);
+      hidden.value = c.code;
+      labelEl.innerHTML = "";
+      const codeSpan = document.createElement("span");
+      codeSpan.className = "font-semibold text-slate-900";
+      codeSpan.textContent = c.code;
+
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "text-xs text-slate-500 truncate";
+      metaSpan.textContent = `(${c.symbol}) ${c.name}`;
+
+      labelEl.appendChild(codeSpan);
+      labelEl.appendChild(metaSpan);
+    }
+
+    function renderList(query) {
+      currentMatches = searchCurrencies(query);
+      activeIndex = 0;
+      list.innerHTML = "";
+
+      if (currentMatches.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "px-3 py-3 text-xs text-slate-500 text-center";
+        empty.textContent = "No matching currency found. Try a code like USD, KES, or EUR.";
+        list.appendChild(empty);
+        return;
+      }
+
+      currentMatches.forEach((m, i) => {
+        const li = document.createElement("li");
+        li.setAttribute("role", "option");
+        li.dataset.idx = String(i);
+        const isSelected = m.item.code === hidden.value;
+        li.className =
+          "px-3 py-2 cursor-pointer flex items-center justify-between gap-2 " +
+          (i === activeIndex ? "bg-slate-100" : "hover:bg-slate-50");
+
+        const left = document.createElement("div");
+        left.className = "min-w-0";
+
+        const top = document.createElement("div");
+        top.className = "flex items-center gap-1.5";
+        const codeEl = document.createElement("span");
+        codeEl.className = "font-semibold text-xs text-slate-900";
+        codeEl.textContent = m.item.code;
+        const symEl = document.createElement("span");
+        symEl.className = "text-[11px] text-slate-400";
+        symEl.textContent = m.item.symbol;
+        top.appendChild(codeEl);
+        top.appendChild(symEl);
+
+        if (i === 0 && m.fuzzy && query.trim().length > 0) {
+          const badge = document.createElement("span");
+          badge.className = "px-1.5 py-0.5 text-[10px] font-semibold rounded bg-indigo-50 text-indigo-700";
+          badge.textContent = "Predicted";
+          top.appendChild(badge);
+        }
+
+        const nameEl = document.createElement("div");
+        nameEl.className = "text-xs text-slate-600 truncate";
+        nameEl.textContent = m.item.name;
+
+        left.appendChild(top);
+        left.appendChild(nameEl);
+        li.appendChild(left);
+
+        if (isSelected) {
+          const check = document.createElement("span");
+          check.className = "text-emerald-600 font-bold text-xs shrink-0";
+          check.textContent = "✓";
+          li.appendChild(check);
+        }
+
+        li.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          selectItem(m.item.code);
+        });
+        list.appendChild(li);
+      });
+    }
+
+    function updateHighlight() {
+      const items = list.querySelectorAll("li[data-idx]");
+      items.forEach((el, idx) => {
+        el.classList.toggle("bg-slate-100", idx === activeIndex);
+        if (idx === activeIndex) el.scrollIntoView({ block: "nearest" });
+      });
+    }
+
+    function openPanel() {
+      // Close any other open pickers first
+      document.querySelectorAll("[data-cp-panel]").forEach(p => {
+        if (p !== panel) p.classList.add("hidden");
+      });
+      panel.classList.remove("hidden");
+      trigger.setAttribute("aria-expanded", "true");
+      search.value = "";
+      renderList("");
+      setTimeout(() => search.focus(), 10);
+    }
+
+    function closePanel() {
+      panel.classList.add("hidden");
+      trigger.setAttribute("aria-expanded", "false");
+    }
+
+    function selectItem(code) {
+      renderSelected(code);
+      closePanel();
+    }
+
+    trigger.addEventListener("click", () => {
+      if (panel.classList.contains("hidden")) openPanel();
+      else closePanel();
+    });
+
+    search.addEventListener("input", () => renderList(search.value));
+
+    search.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (currentMatches.length) {
+          activeIndex = (activeIndex + 1) % currentMatches.length;
+          updateHighlight();
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (currentMatches.length) {
+          activeIndex = (activeIndex - 1 + currentMatches.length) % currentMatches.length;
+          updateHighlight();
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (currentMatches[activeIndex]) {
+          selectItem(currentMatches[activeIndex].item.code);
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closePanel();
+        trigger.focus();
+      }
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!root.contains(e.target)) closePanel();
+    });
+
+    renderSelected(root.dataset.selected || "USD");
+  }
+
+  function initAll() {
+    document.querySelectorAll("[data-currency-picker]").forEach(initPicker);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initAll);
+  } else {
+    initAll();
+  }
+})();
+</script>
+{% endmacro %}

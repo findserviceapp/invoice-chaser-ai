@@ -1,170 +1,529 @@
+{% from "_currency_picker.html" import currency_picker, currency_picker_script %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{{ business_name }} — Invoice Chaser AI</title>
+  <title>{{ settings.business_name }} — Invoice Chaser AI</title>
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
-  <div class="max-w-7xl mx-auto px-4 py-8">
 
-    <!-- Header -->
-    <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
-      <div>
-        <h1 class="text-2xl font-bold text-slate-900">{{ business_name }} — AR Chasing Agent</h1>
-        <p class="text-sm text-slate-500">Automated polite-to-firm follow-ups across Email & WhatsApp</p>
-      </div>
-      <div class="flex items-center gap-2 flex-wrap">
+  <!-- Clean Top Navigation -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-20">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 flex-wrap">
+        <a href="/" class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center font-bold text-sm">$</div>
+          <div>
+            <div class="font-bold text-slate-900 leading-tight">{{ settings.business_name }}</div>
+            <div class="text-[11px] text-slate-500">{{ user.email }}</div>
+          </div>
+        </a>
+
         {% if dry_run %}
-        <span class="px-3 py-1 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 border border-amber-300">
-          DRY RUN MODE (Logs to Terminal)
-        </span>
+          <span title="Practice Mode is on: reminders print in your server log instead of going to real clients."
+                class="px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-amber-100 text-amber-800 border border-amber-300 cursor-help">
+            Practice Mode
+          </span>
         {% else %}
-        <span class="px-3 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-          LIVE MODE
-        </span>
+          <span title="Live Mode: approved reminders are delivered to real clients."
+                class="px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 cursor-help">
+            Live Mode
+          </span>
         {% endif %}
-        <form action="/api/seed-demo" method="post">
-          <button class="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg hover:bg-slate-100">
-            + Seed Demo Data
-          </button>
-        </form>
-        <form action="/api/sync/stripe" method="post">
-          <button class="px-3 py-2 text-sm bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg hover:bg-indigo-100">
-            Sync Stripe
-          </button>
-        </form>
+
+        {% if autopilot_minutes > 0 %}
+          <span title="Autopilot starts reminders automatically when you add/upload overdue invoices and checks every {{ autopilot_minutes }} minutes for due dates and client replies."
+                class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 cursor-help">
+            <span class="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-pulse"></span>
+            Autopilot On
+          </span>
+        {% endif %}
+      </div>
+
+      <nav class="flex items-center gap-2 flex-wrap">
+        <button type="button" onclick="openModal('guide-modal')"
+                class="px-3 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100">
+          ? How It Works
+        </button>
+        <a href="/settings" class="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50">
+          Settings
+        </a>
         <form action="/api/run-agent" method="post">
-          <button class="px-4 py-2 text-sm font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">
-            ▶ Run Chasing Cycle Now
+          <button title="Autopilot already runs automatically. Click here anytime to check your inbox for client replies right now."
+                  class="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50">
+            ↻ Check Inbox Now
           </button>
         </form>
-      </div>
-    </div>
-
-    <!-- KPI Cards -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-medium text-slate-500 uppercase">Overdue Cash Outstanding</p>
-        <p class="text-2xl font-bold text-slate-900 mt-1">${{ "{:,.2f}".format(total_overdue) }}</p>
-      </div>
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-medium text-slate-500 uppercase">Promised to Pay</p>
-        <p class="text-2xl font-bold text-blue-600 mt-1">${{ "{:,.2f}".format(total_promised) }}</p>
-      </div>
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-medium text-slate-500 uppercase">Needs Human Attention</p>
-        <p class="text-2xl font-bold text-rose-600 mt-1">{{ needs_human_count }}</p>
-      </div>
-      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <p class="text-xs font-medium text-slate-500 uppercase">Recovered (Paid)</p>
-        <p class="text-2xl font-bold text-emerald-600 mt-1">${{ "{:,.2f}".format(total_recovered) }}</p>
-      </div>
-    </div>
-
-    <!-- Tools Row: CSV Import & Reply Simulator -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
-      <div class="bg-white p-5 rounded-xl border border-slate-200">
-        <h2 class="text-sm font-semibold mb-2">Import CSV (QuickBooks / Xero / Sheets)</h2>
-        <form action="/api/upload-csv" method="post" enctype="multipart/form-data" class="flex gap-2 items-center">
-          <input type="file" name="file" accept=".csv" required class="text-sm text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700" />
-          <button class="px-3 py-1.5 text-sm bg-slate-800 text-white rounded-lg hover:bg-slate-700">Upload</button>
+        <button type="button" onclick="openModal('add-modal')"
+                class="px-3.5 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 shadow-sm">
+          + Add Invoice
+        </button>
+        <form action="/logout" method="post">
+          <button class="px-2 py-1.5 text-xs text-slate-500 hover:text-slate-900">Log out</button>
         </form>
+      </nav>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6 space-y-6">
+
+    <!-- Flash Message -->
+    {% if msg %}
+    <div class="px-4 py-3 rounded-xl text-sm border flex items-center justify-between gap-4
+      {% if msg_type == 'error' %}bg-rose-50 text-rose-800 border-rose-200
+      {% elif msg_type == 'info' %}bg-blue-50 text-blue-800 border-blue-200
+      {% else %}bg-emerald-50 text-emerald-800 border-emerald-200{% endif %}">
+      <span>{{ msg }}</span>
+      <a href="/" class="text-xs font-semibold opacity-70 hover:opacity-100 shrink-0">Dismiss</a>
+    </div>
+    {% endif %}
+
+    <!-- Setup Warnings -->
+    {% if warnings %}
+    <div class="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-900 space-y-1">
+      <div class="font-semibold">Quick setup note:</div>
+      {% for w in warnings %}
+        <div>• {{ w }}</div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- GUIDED WELCOME & SMART NEXT-STEP CARD -->
+    {% if show_onboarding %}
+    <section class="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2 py-0.5 text-[11px] font-bold rounded-full bg-indigo-100 text-indigo-800">
+              {{ completed_steps }} of 3 complete
+            </span>
+            <span class="text-xs text-slate-500">
+              {% if settings.send_mode == 'review_first' %}
+                Autopilot drafts immediately on upload · you approve before sending
+              {% else %}
+                Autopilot sends reminders immediately on upload
+              {% endif %}
+            </span>
+          </div>
+          <h1 class="text-lg font-bold text-slate-900 mt-1.5">
+            Get paid faster — reminders start automatically
+          </h1>
+          <p class="text-xs text-slate-600 mt-0.5">
+            Add or upload an overdue invoice and Invoice Chaser AI immediately prepares your polite follow-up, watches for replies, and stops the moment they pay.
+          </p>
+        </div>
+        <button type="button" onclick="openModal('guide-modal')"
+                class="text-xs font-semibold text-indigo-600 hover:underline shrink-0">
+          See how the 4-stage flow works →
+        </button>
       </div>
 
-      <div class="bg-white p-5 rounded-xl border border-slate-200">
-        <h2 class="text-sm font-semibold mb-2">Test AI Reply Parser (Simulator)</h2>
-        <form action="/api/simulate-reply" method="post" class="flex flex-wrap gap-2">
-          <input name="invoice_number" placeholder="INV-1001" required class="w-28 px-2.5 py-1.5 text-sm border rounded-lg" />
-          <input name="reply_text" placeholder="Hey sorry, I'll pay this Friday!" required class="flex-1 min-w-[180px] px-2.5 py-1.5 text-sm border rounded-lg" />
-          <button class="px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700">Simulate</button>
+      <!-- Progress Bar -->
+      <div class="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+        <div class="h-full bg-indigo-600 rounded-full transition-all"
+             style="width: {{ (completed_steps / 3 * 100)|round|int }}%"></div>
+      </div>
+
+      <!-- 3 Actionable Steps -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">
+
+        <!-- Step 1 -->
+        <div class="p-4 rounded-xl border flex flex-col justify-between gap-3
+          {% if step_payment_ready %}bg-emerald-50/50 border-emerald-200
+          {% else %}bg-slate-50 border-indigo-300 ring-1 ring-indigo-100{% endif %}">
+          <div>
+            <div class="font-bold {% if step_payment_ready %}text-emerald-700{% else %}text-slate-900{% endif %}">
+              {{ '✓ Step 1: Done' if step_payment_ready else 'Step 1: How clients pay you' }}
+            </div>
+            <p class="text-slate-600 mt-1 leading-relaxed">
+              Add your M-Pesa Till/Paybill, bank details, or payment link so every reminder makes paying effortless.
+            </p>
+          </div>
+          {% if not step_payment_ready %}
+          <a href="/settings" class="inline-flex justify-center px-3 py-1.5 font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">
+            Add Payment Details →
+          </a>
+          {% else %}
+          <a href="/settings" class="text-[11px] font-medium text-emerald-700 hover:underline">Edit payment details</a>
+          {% endif %}
+        </div>
+
+        <!-- Step 2 -->
+        <div class="p-4 rounded-xl border flex flex-col justify-between gap-3
+          {% if step_has_invoice %}bg-emerald-50/50 border-emerald-200
+          {% elif step_payment_ready %}bg-slate-50 border-indigo-300 ring-1 ring-indigo-100
+          {% else %}bg-slate-50 border-slate-200{% endif %}">
+          <div>
+            <div class="font-bold {% if step_has_invoice %}text-emerald-700{% else %}text-slate-900{% endif %}">
+              {{ '✓ Step 2: Done' if step_has_invoice else 'Step 2: Add or upload an invoice' }}
+            </div>
+            <p class="text-slate-600 mt-1 leading-relaxed">
+              Add an overdue invoice or upload a CSV. Reminders start automatically the second you save.
+            </p>
+          </div>
+          {% if not step_has_invoice %}
+          <div class="flex flex-wrap gap-1.5">
+            <button type="button" onclick="openModal('add-modal')"
+                    class="flex-1 px-3 py-1.5 font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">
+              + Add Invoice
+            </button>
+            <button type="button" onclick="openModal('import-modal')"
+                    class="px-3 py-1.5 font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50">
+              CSV
+            </button>
+          </div>
+          {% else %}
+          <button type="button" onclick="openModal('add-modal')" class="text-left text-[11px] font-medium text-emerald-700 hover:underline">
+            + Add another invoice
+          </button>
+          {% endif %}
+        </div>
+
+        <!-- Step 3 -->
+        <div class="p-4 rounded-xl border flex flex-col justify-between gap-3
+          {% if step_has_sent %}bg-emerald-50/50 border-emerald-200
+          {% elif review_invoices %}bg-indigo-50/60 border-indigo-300 ring-1 ring-indigo-100
+          {% else %}bg-slate-50 border-slate-200{% endif %}">
+          <div>
+            <div class="font-bold {% if step_has_sent %}text-emerald-700{% else %}text-slate-900{% endif %}">
+              {% if step_has_sent %}
+                ✓ Step 3: Done
+              {% elif review_invoices %}
+                Step 3: Approve your ready draft
+              {% else %}
+                Step 3: Send your first reminder
+              {% endif %}
+            </div>
+            <p class="text-slate-600 mt-1 leading-relaxed">
+              {% if review_invoices %}
+                {{ review_invoices|length }} polite draft{{ 's are' if review_invoices|length != 1 else ' is' }} already waiting below. Review and click Approve & Send!
+              {% elif settings.send_mode == 'review_first' %}
+                As soon as an overdue invoice is added, your first draft appears automatically below for 1-click approval.
+              {% else %}
+                As soon as an overdue invoice is added, your first reminder sends automatically!
+              {% endif %}
+            </p>
+          </div>
+          {% if review_invoices and not step_has_sent %}
+          <a href="#approval-queue" class="inline-flex justify-center px-3 py-1.5 font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+            Review & Send Draft Below ↓
+          </a>
+          {% elif not step_has_sent %}
+          <span class="text-[11px] font-medium text-slate-500">Triggers automatically after Step 2</span>
+          {% else %}
+          <span class="text-[11px] font-medium text-emerald-700">Autopilot is running</span>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+    {% else %}
+    <!-- Compact Smart Status Banner for Experienced Users -->
+    {% if review_invoices %}
+    <div class="bg-indigo-50 border border-indigo-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div class="text-indigo-900">
+        <strong>Ready to send:</strong> {{ review_invoices|length }} polite reminder draft{{ 's are' if review_invoices|length != 1 else ' is' }} waiting for your quick approval below.
+      </div>
+      <a href="#approval-queue" class="font-semibold text-indigo-700 hover:underline">Jump to approval queue ↓</a>
+    </div>
+    {% elif needs_human_count > 0 %}
+    <div class="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div class="text-rose-900">
+        <strong>Action needed:</strong> {{ needs_human_count }} invoice{{ 's need' if needs_human_count != 1 else ' needs' }} your personal reply (chasing is safely paused).
+      </div>
+      <a href="/?tab=human" class="font-semibold text-rose-700 hover:underline">Review now →</a>
+    </div>
+    {% endif %}
+    {% endif %}
+
+    <!-- Sample Data Helper Bar -->
+    {% if has_demo_invoices %}
+    <div class="bg-amber-50/70 border border-amber-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <span class="text-amber-900">
+        <strong>Sample invoices loaded:</strong> Approve the drafted reminders below or test the client reply simulator at the bottom. Clear them anytime when ready for real clients.
+      </span>
+      <form action="/api/clear-demo" method="post" onsubmit="return confirm('Remove the 3 sample invoices?');">
+        <button class="px-3 py-1 font-semibold bg-white text-amber-900 border border-amber-300 rounded-lg hover:bg-amber-100">
+          Clear Sample Data
+        </button>
+      </form>
+    </div>
+    {% endif %}
+
+    <!-- 4 Clickable KPI Summary Cards -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <a href="/?tab=chasing" class="block bg-white p-5 rounded-xl border border-slate-200 shadow-sm hover:border-slate-400 transition">
+        <p class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Overdue Outstanding</p>
+        <p class="text-xl font-bold text-slate-900 mt-1.5 break-words">{{ total_overdue_str }}</p>
+        <p class="text-[11px] text-slate-400 mt-1">Click to view active follow-ups</p>
+      </a>
+      <a href="/?tab=promised" class="block bg-white p-5 rounded-xl border border-slate-200 shadow-sm hover:border-blue-300 transition">
+        <p class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Promised to Pay</p>
+        <p class="text-xl font-bold text-blue-600 mt-1.5 break-words">{{ total_promised_str }}</p>
+        <p class="text-[11px] text-slate-400 mt-1">Auto-paused until promised date</p>
+      </a>
+      <a href="/?tab=human" class="block bg-white p-5 rounded-xl border {% if needs_human_count > 0 %}border-rose-300 ring-1 ring-rose-100{% else %}border-slate-200{% endif %} shadow-sm hover:border-rose-400 transition">
+        <p class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Needs Your Reply</p>
+        <p class="text-2xl font-bold {% if needs_human_count > 0 %}text-rose-600{% else %}text-slate-900{% endif %} mt-1">{{ needs_human_count }}</p>
+        <p class="text-[11px] text-slate-400 mt-1">Disputes, questions, or bounces</p>
+      </a>
+      <a href="/?tab=paid" class="block bg-white p-5 rounded-xl border border-slate-200 shadow-sm hover:border-emerald-300 transition">
+        <p class="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Recovered (Paid)</p>
+        <p class="text-xl font-bold text-emerald-600 mt-1.5 break-words">{{ total_recovered_str }}</p>
+        <p class="text-[11px] text-slate-400 mt-1">Collected & closed</p>
+      </a>
+    </div>
+
+    <!-- Pending Approval Queue -->
+    {% if review_invoices and active_tab in ('all', 'review') %}
+    <section id="approval-queue" class="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-bold text-indigo-950">Ready for Your Approval ({{ review_invoices|length }})</h2>
+          <p class="text-xs text-indigo-700">Drafted automatically. Review or edit any message below, or send all at once.</p>
+        </div>
+        <div class="flex items-center gap-3 flex-wrap">
+          {% if review_invoices|length > 1 %}
+          <form action="/invoices/approve-all-drafts" method="post" onsubmit="return confirm('Approve and send all {{ review_invoices|length }} reminder drafts now?');">
+            <button class="px-3.5 py-1.5 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 shadow-sm">
+              Approve & Send All ({{ review_invoices|length }})
+            </button>
+          </form>
+          {% endif %}
+          <a href="/settings" class="text-xs font-semibold text-indigo-700 hover:underline">Switch to Auto-Send →</a>
+        </div>
+      </div>
+
+      <div class="space-y-4">
+        {% for inv in review_invoices %}
+        <div class="bg-white border border-indigo-200 rounded-xl p-4 shadow-sm">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-bold text-sm text-slate-900">{{ inv.invoice_number }}</span>
+              <span class="text-sm text-slate-600">{{ inv.customer_name }} · {{ inv.customer_email }}</span>
+              <span class="px-2 py-0.5 text-[11px] font-semibold rounded bg-indigo-100 text-indigo-800">
+                Reminder {{ inv.pending_stage }} of 4 · {{ inv.currency }} {{ "{:,.2f}".format(inv.amount_due) }}
+              </span>
+              {% if inv.pending_is_broken_promise %}
+              <span class="px-2 py-0.5 text-[11px] font-semibold rounded bg-amber-100 text-amber-800">Missed Promised Date</span>
+              {% endif %}
+            </div>
+            <div class="flex items-center gap-2">
+              {% if pending_wa_links.get(inv.id) %}
+              <a href="{{ pending_wa_links.get(inv.id) }}" target="_blank" rel="noopener"
+                 class="px-2.5 py-1 text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-100">
+                Send via WhatsApp
+              </a>
+              {% endif %}
+              <form action="/invoices/{{ inv.id }}/discard-draft" method="post">
+                <button class="px-2.5 py-1 text-xs text-slate-500 hover:text-rose-600">Discard</button>
+              </form>
+            </div>
+          </div>
+
+          <form action="/invoices/{{ inv.id }}/approve-draft" method="post" class="space-y-2.5">
+            <input name="subject" value="{{ inv.pending_subject }}" required
+                   class="w-full px-3 py-1.5 text-sm font-medium border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <textarea name="email_body" rows="5" required
+                      class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">{{ inv.pending_email_body }}</textarea>
+            <input type="hidden" name="whatsapp_body" value="{{ inv.pending_whatsapp_body or '' }}" />
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[11px] text-slate-500">Tip: Keep <code>[{{ inv.invoice_number }}]</code> in the subject so replies match automatically.</span>
+              <button class="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+                Approve & Send Now
+              </button>
+            </div>
+          </form>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- Streamlined Invoice Toolbar -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-1.5 flex-wrap">
+        {% set tabs = [
+          ('all', 'All', counts.all),
+          ('review', 'Ready to Review', counts.review),
+          ('human', 'Needs You', counts.human),
+          ('chasing', 'Following Up', counts.chasing),
+          ('promised', 'Promised', counts.promised),
+          ('paid', 'Paid', counts.paid),
+          ('paused', 'Paused', counts.paused),
+        ] %}
+        {% for key, label, cnt in tabs %}
+        <a href="/?tab={{ key }}{% if search_q %}&q={{ search_q }}{% endif %}"
+           class="px-3 py-1.5 text-xs font-medium rounded-lg border transition
+           {% if active_tab == key %}bg-slate-900 text-white border-slate-900
+           {% else %}bg-white text-slate-600 border-slate-200 hover:bg-slate-50{% endif %}">
+          {{ label }} <span class="opacity-70 ml-0.5">({{ cnt }})</span>
+        </a>
+        {% endfor %}
+      </div>
+
+      <div class="flex items-center gap-2 flex-wrap">
+        <form action="/" method="get" class="flex gap-1.5">
+          <input type="hidden" name="tab" value="{{ active_tab }}" />
+          <input name="q" value="{{ search_q }}" placeholder="Search client or invoice #..."
+                 class="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg w-48 sm:w-56 focus:outline-none focus:ring-2 focus:ring-slate-900" />
         </form>
+        <button type="button" onclick="openModal('import-modal')"
+                class="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50">
+          Import / Export
+        </button>
+        <button type="button" onclick="openModal('add-modal')"
+                class="px-3.5 py-1.5 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 shadow-sm">
+          + Add Invoice
+        </button>
       </div>
     </div>
 
-    <!-- Invoices Table -->
+    <!-- Clean, Scannable Invoices Table -->
+    {% set stage_names = {
+      0: 'Not reminded yet',
+      1: '1st: Gentle check-in',
+      2: '2nd: Friendly follow-up',
+      3: '3rd: Firm notice',
+      4: '4th: Final notice'
+    } %}
     <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
       <div class="overflow-x-auto">
         <table class="w-full text-left border-collapse">
           <thead>
-            <tr class="bg-slate-100 text-xs uppercase text-slate-600">
-              <th class="p-4">Invoice & Client</th>
+            <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-500">
+              <th class="p-4">Client & Invoice</th>
               <th class="p-4">Amount</th>
-              <th class="p-4">Overdue</th>
-              <th class="p-4">Stage</th>
-              <th class="p-4">Status & AI Notes</th>
-              <th class="p-4 text-right">Actions</th>
+              <th class="p-4">Due Status</th>
+              <th class="p-4">Autopilot Schedule</th>
+              <th class="p-4">Status</th>
+              <th class="p-4 text-right">Quick Actions</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-200 text-sm">
             {% for inv in invoices %}
-            <tr class="hover:bg-slate-50 align-top">
+            <tr class="hover:bg-slate-50/70 align-top">
               <td class="p-4">
-                <div class="font-semibold text-slate-900">{{ inv.invoice_number }}</div>
-                <div class="text-slate-600">{{ inv.customer_name }}</div>
-                <div class="text-xs text-slate-400">{{ inv.customer_email }}</div>
-              </td>
-              <td class="p-4 font-semibold">{{ inv.currency }} {{ "{:,.2f}".format(inv.amount_due) }}</td>
-              <td class="p-4">
-                {% if inv.days_overdue > 0 and inv.status != 'PAID' %}
-                  <span class="text-rose-600 font-medium">{{ inv.days_overdue }}d late</span>
-                {% else %}
-                  <span class="text-slate-400">—</span>
+                <a href="/invoices/{{ inv.id }}" class="font-semibold text-slate-900 hover:text-indigo-600 hover:underline">
+                  {{ inv.customer_name }}
+                </a>
+                <div class="text-xs text-slate-500 mt-0.5">
+                  <span class="font-medium text-slate-700">{{ inv.invoice_number }}</span> · {{ inv.customer_email }}
+                </div>
+                {% if inv.client_notes %}
+                  <span class="mt-1 inline-block px-1.5 py-0.5 text-[10px] rounded bg-purple-50 text-purple-700 border border-purple-200">
+                    Custom AI tone note
+                  </span>
                 {% endif %}
-                <div class="text-xs text-slate-400">Due {{ inv.due_date }}</div>
               </td>
-              <td class="p-4">
-                <span class="px-2 py-0.5 text-xs rounded bg-slate-100 font-medium">Stage {{ inv.escalation_stage }}/4</span>
+              <td class="p-4 font-semibold whitespace-nowrap">{{ inv.currency }} {{ "{:,.2f}".format(inv.amount_due) }}</td>
+              <td class="p-4 whitespace-nowrap">
+                {% if inv.status == 'PAID' %}
+                  <span class="text-emerald-600 text-xs font-semibold">Paid in full</span>
+                {% elif inv.days_overdue > 0 %}
+                  <span class="text-rose-600 font-semibold text-xs">{{ inv.days_overdue }} day{{ 's' if inv.days_overdue != 1 else '' }} overdue</span>
+                {% elif inv.days_overdue == 0 %}
+                  <span class="text-amber-600 font-semibold text-xs">Due today</span>
+                {% else %}
+                  <span class="text-slate-500 text-xs">Due in {{ inv.days_overdue|abs }}d</span>
+                {% endif %}
+                <div class="text-[11px] text-slate-400">Due {{ inv.due_date }}</div>
+              </td>
+              <td class="p-4 whitespace-nowrap">
+                <div class="flex items-center gap-1">
+                  {% for s in [1,2,3,4] %}
+                    <span class="w-4 h-1.5 rounded-full {% if inv.escalation_stage >= s %}bg-indigo-600{% else %}bg-slate-200{% endif %}"></span>
+                  {% endfor %}
+                </div>
+                <div class="text-[11px] font-medium text-slate-700 mt-1.5">{{ stage_names.get(inv.escalation_stage, 'Stage ' ~ inv.escalation_stage) }}</div>
+                <div class="text-[11px] text-slate-400 mt-0.5">{{ next_actions.get(inv.id, '') }}</div>
               </td>
               <td class="p-4 max-w-xs">
-                {% if inv.status == 'PAID' %}
-                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-800">PAID</span>
-                {% elif inv.status == 'PROMISED' %}
-                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-blue-100 text-blue-800">PROMISED ({{ inv.snoozed_until }})</span>
-                {% elif inv.status == 'NEEDS_HUMAN' %}
-                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-rose-100 text-rose-800">NEEDS HUMAN</span>
-                {% elif inv.status == 'PAUSED' %}
-                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-slate-200 text-slate-700">PAUSED</span>
-                {% else %}
-                  <span class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-100 text-amber-800">CHASING</span>
-                {% endif %}
+                <div class="flex flex-wrap items-center gap-1">
+                  {% if inv.status == 'PAID' %}
+                    <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-emerald-100 text-emerald-800">Paid</span>
+                  {% elif inv.status == 'PROMISED' %}
+                    <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-blue-100 text-blue-800">Promised ({{ inv.snoozed_date }})</span>
+                  {% elif inv.status == 'NEEDS_HUMAN' %}
+                    <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-rose-100 text-rose-800">Needs Your Reply</span>
+                  {% elif inv.status == 'PAUSED' %}
+                    <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-slate-200 text-slate-700">Paused</span>
+                  {% else %}
+                    <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-amber-100 text-amber-800">Following Up</span>
+                  {% endif %}
+                  {% if inv.has_pending_draft %}
+                    <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-indigo-100 text-indigo-800">Draft Ready</span>
+                  {% endif %}
+                  {% if inv.promised_count and inv.promised_count > 0 %}
+                    <span class="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-50 text-amber-700 border border-amber-200">
+                      {{ inv.promised_count }}x missed
+                    </span>
+                  {% endif %}
+                </div>
                 {% if inv.ai_notes %}
-                  <p class="text-xs text-slate-600 mt-1">{{ inv.ai_notes }}</p>
+                  <p class="text-xs text-slate-600 mt-1 leading-snug">{{ inv.ai_notes }}</p>
                 {% endif %}
-                {% if inv.logs %}
-                  <details class="mt-2">
-                    <summary class="text-xs text-indigo-600 cursor-pointer">View {{ inv.logs|length }} log(s)</summary>
-                    <div class="mt-1 space-y-1.5 border-l-2 border-slate-200 pl-2">
-                      {% for log in inv.logs|reverse %}
-                        <div class="text-xs text-slate-600">
-                          <span class="font-semibold">[{{ log.channel }}]</span> {{ log.summary }}
-                          <pre class="whitespace-pre-wrap text-[11px] text-slate-500 mt-0.5">{{ log.content[:250] }}</pre>
-                        </div>
-                      {% endfor %}
-                    </div>
-                  </details>
-                {% endif %}
+                <a href="/invoices/{{ inv.id }}" class="inline-block text-[11px] text-indigo-600 font-medium mt-1 hover:underline">
+                  View history ({{ inv.logs|length }}) & edit →
+                </a>
               </td>
-              <td class="p-4 text-right space-x-1 whitespace-nowrap">
-                {% if inv.status != 'PAID' %}
-                <form action="/api/invoices/{{ inv.id }}/status" method="post" class="inline">
-                  <input type="hidden" name="new_status" value="PAID" />
-                  <button class="px-2.5 py-1 text-xs bg-emerald-600 text-white rounded hover:bg-emerald-700">Mark Paid</button>
-                </form>
-                <form action="/api/invoices/{{ inv.id }}/status" method="post" class="inline">
-                  <input type="hidden" name="new_status" value="{{ 'OPEN' if inv.status == 'PAUSED' else 'PAUSED' }}" />
-                  <button class="px-2.5 py-1 text-xs bg-slate-200 text-slate-800 rounded hover:bg-slate-300">
-                    {{ 'Resume' if inv.status == 'PAUSED' else 'Pause' }}
-                  </button>
-                </form>
-                {% endif %}
+              <td class="p-4 text-right whitespace-nowrap">
+                <div class="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                  {% if wa_links.get(inv.id) and inv.status != 'PAID' %}
+                  <a href="{{ wa_links.get(inv.id) }}" target="_blank" rel="noopener" title="Send a pre-written WhatsApp reminder"
+                     class="px-2.5 py-1 text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-100">
+                    WhatsApp
+                  </a>
+                  {% endif %}
+                  {% if inv.status != 'PAID' %}
+                  <form action="/invoices/{{ inv.id }}/status" method="post" class="inline">
+                    <input type="hidden" name="new_status" value="PAID" />
+                    <button class="px-2.5 py-1 text-xs font-semibold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700">Mark Paid</button>
+                  </form>
+                  <form action="/invoices/{{ inv.id }}/status" method="post" class="inline">
+                    <input type="hidden" name="new_status" value="{{ 'OPEN' if inv.status in ('PAUSED', 'NEEDS_HUMAN') else 'PAUSED' }}" />
+                    <button class="px-2.5 py-1 text-xs bg-white text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-50">
+                      {{ 'Resume' if inv.status in ('PAUSED', 'NEEDS_HUMAN') else 'Pause' }}
+                    </button>
+                  </form>
+                  {% else %}
+                  <a href="/invoices/{{ inv.id }}" class="px-2.5 py-1 text-xs text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200">
+                    Receipt / Log
+                  </a>
+                  {% endif %}
+                </div>
               </td>
             </tr>
             {% else %}
             <tr>
-              <td colspan="6" class="p-8 text-center text-slate-400">
-                No invoices yet. Click <strong>+ Seed Demo Data</strong>, sync Stripe, or upload a CSV above.
+              <td colspan="6" class="p-12 text-center">
+                {% if counts.all == 0 %}
+                  <div class="max-w-md mx-auto space-y-3">
+                    <div class="text-base font-bold text-slate-900">Your invoice list is empty</div>
+                    <p class="text-xs text-slate-500 leading-relaxed">
+                      Add your first overdue invoice, import a CSV spreadsheet, or load 3 sample invoices — polite reminders start automatically right away.
+                    </p>
+                    <div class="flex flex-wrap items-center justify-center gap-2 pt-2">
+                      <button type="button" onclick="openModal('add-modal')"
+                              class="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+                        + Add First Invoice
+                      </button>
+                      <button type="button" onclick="openModal('import-modal')"
+                              class="px-4 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50">
+                        Import CSV / Stripe
+                      </button>
+                      <form action="/api/seed-demo" method="post">
+                        <button class="px-4 py-2 text-xs font-medium bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200">
+                          Try 3 Sample Invoices
+                        </button>
+                      </form>
+                    </div>
+                  </div>
+                {% else %}
+                  <div class="text-sm font-medium text-slate-600">No invoices match this filter.</div>
+                  <a href="/" class="inline-block mt-2 text-xs font-semibold text-indigo-600 hover:underline">Show all invoices</a>
+                {% endif %}
               </td>
             </tr>
             {% endfor %}
@@ -173,6 +532,250 @@
       </div>
     </div>
 
+    <!-- Optional Reply Simulator & Demo Tools -->
+    {% if settings.show_demo_tools or has_demo_invoices %}
+    <details class="bg-white border border-dashed border-slate-300 rounded-xl p-4">
+      <summary class="text-xs font-semibold text-slate-600 cursor-pointer">
+        Test Sandbox: Simulate a Client Reply or Manage Sample Invoices
+      </summary>
+      <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+        <div class="flex items-center gap-2 flex-wrap">
+          <form action="/api/seed-demo" method="post">
+            <button class="px-3 py-1.5 text-xs bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200">+ Load 3 Sample Invoices</button>
+          </form>
+          <form action="/api/clear-demo" method="post" onsubmit="return confirm('Remove INV-1001, INV-1002, INV-1003?');">
+            <button class="px-3 py-1.5 text-xs bg-rose-50 text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-100">Clear Sample Data</button>
+          </form>
+        </div>
+        <form action="/api/simulate-reply" method="post" class="flex flex-wrap gap-2">
+          <input name="invoice_number" placeholder="INV-1001" required class="w-28 px-2.5 py-1.5 text-xs border rounded-lg" />
+          <input name="reply_text" placeholder="e.g. Sorry for the delay, I'll pay next Friday!" required class="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs border rounded-lg" />
+          <button class="px-3 py-1.5 text-xs font-semibold bg-blue-600 text-white rounded-lg hover:bg-blue-700">Test AI Reply Reader</button>
+        </form>
+      </div>
+    </details>
+    {% endif %}
+
+  </main>
+
+  <!-- MODAL 1: HOW IT WORKS VISUAL GUIDE -->
+  <div id="guide-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="if(event.target===this) closeModal('guide-modal')">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-5">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <h2 class="text-lg font-bold text-slate-900">How Invoice Chaser AI Works</h2>
+          <p class="text-xs text-slate-500 mt-0.5">Autopilot starts the moment you add or upload an invoice—while keeping you in full control.</p>
+        </div>
+        <button type="button" onclick="closeModal('guide-modal')" class="text-slate-400 hover:text-slate-700 text-2xl leading-none">×</button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+        <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+          <div class="font-bold text-slate-900">1. Add or Upload — Starts Instantly</div>
+          <p class="text-slate-600 leading-relaxed">
+            Add an invoice manually, upload a CSV, or sync Stripe. If it's already overdue, Autopilot immediately drafts (or sends, in Auto-Send mode) the 1st reminder—no extra button to click.
+          </p>
+        </div>
+        <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+          <div class="font-bold text-slate-900">2. Polite 4-Stage Follow-Ups</div>
+          <p class="text-slate-600 leading-relaxed">
+            Autopilot checks every {{ autopilot_minutes or 15 }} minutes and follows up politely on Day {{ settings.stage1_days }} → Day {{ settings.stage2_days }} → Day {{ settings.stage3_days }} → Day {{ settings.stage4_days }}.
+          </p>
+        </div>
+        <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+          <div class="font-bold text-slate-900">3. Reads Client Replies Automatically</div>
+          <p class="text-slate-600 leading-relaxed">
+            If a client replies <em>"I'll pay Friday"</em>, chasing pauses until Friday. If they dispute or say they already paid, chasing pauses immediately and alerts you.
+          </p>
+        </div>
+        <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+          <div class="font-bold text-slate-900">4. Stops the Instant They Pay</div>
+          <p class="text-slate-600 leading-relaxed">
+            Click <strong>Mark Paid</strong> (or re-upload your updated CSV / sync Stripe) and all reminders stop permanently.
+          </p>
+        </div>
+      </div>
+
+      <div class="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+        <span><strong>Pro tip:</strong> Click <strong>WhatsApp</strong> on any invoice to send a pre-written reminder straight from your phone.</span>
+        <button type="button" onclick="closeModal('guide-modal')" class="px-4 py-1.5 font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">
+          Got it!
+        </button>
+      </div>
+    </div>
   </div>
+
+  <!-- MODAL 2: IMPORT / EXPORT HUB -->
+  <div id="import-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="if(event.target===this) closeModal('import-modal')">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-5">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">Import & Export Invoices</h2>
+          <p class="text-xs text-slate-500 mt-0.5">Bring in invoices in bulk or download your full recovery report.</p>
+        </div>
+        <button type="button" onclick="closeModal('import-modal')" class="text-slate-400 hover:text-slate-700 text-2xl leading-none">×</button>
+      </div>
+
+      <!-- CSV Upload -->
+      <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">Upload CSV (Excel, Xero, QuickBooks)</h3>
+          <p class="text-xs text-slate-500">Invoices with a 0.00 balance in an updated CSV are marked Paid automatically.</p>
+        </div>
+        <form action="/api/upload-csv" method="post" enctype="multipart/form-data" class="space-y-3">
+          <input type="file" name="file" accept=".csv" required
+                 class="w-full text-xs text-slate-600 bg-white border border-slate-300 rounded-lg p-2 file:mr-3 file:py-1 file:px-3 file:rounded-md file:border-0 file:bg-slate-900 file:text-white file:text-xs" />
+          <div class="space-y-1.5">
+            <label class="flex items-center gap-2 text-xs text-slate-700">
+              <input type="checkbox" name="update_existing" value="true" checked class="rounded" />
+              Update matching existing invoices
+            </label>
+            <label class="flex items-center gap-2 text-xs text-slate-700 font-medium">
+              <input type="checkbox" name="start_immediately" value="true" checked class="rounded" />
+              {% if settings.send_mode == 'review_first' %}
+                Draft reminders immediately for overdue invoices (for your approval)
+              {% else %}
+                Send 1st reminders immediately for overdue invoices
+              {% endif %}
+            </label>
+          </div>
+          <div class="flex items-center justify-between pt-1">
+            <a href="/api/sample-csv" class="text-xs font-medium text-indigo-600 hover:underline">Download Template</a>
+            <button class="px-4 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">Upload & Start</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Stripe Sync & CSV Export -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="p-4 rounded-xl border border-slate-200 flex flex-col justify-between gap-3">
+          <div>
+            <h3 class="text-xs font-bold text-slate-900">Stripe Sync</h3>
+            <p class="text-[11px] text-slate-500 mt-0.5">
+              {{ 'Pull open invoices, start reminders, and auto-close paid ones.' if stripe_enabled else 'Connect STRIPE_API_KEY in server settings to sync live.' }}
+            </p>
+          </div>
+          <form action="/api/sync/stripe" method="post">
+            <button class="w-full px-3 py-1.5 text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg hover:bg-indigo-100">
+              {{ 'Sync Stripe Now' if stripe_enabled else 'Stripe Not Connected' }}
+            </button>
+          </form>
+        </div>
+
+        <div class="p-4 rounded-xl border border-slate-200 flex flex-col justify-between gap-3">
+          <div>
+            <h3 class="text-xs font-bold text-slate-900">Export Recovery Report</h3>
+            <p class="text-[11px] text-slate-500 mt-0.5">Download all invoices, statuses, promised dates, and notes as CSV.</p>
+          </div>
+          <a href="/api/export-csv"
+             class="block text-center px-3 py-1.5 text-xs font-semibold bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50">
+            Download CSV Report
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: ADD INVOICE -->
+  <div id="add-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" onclick="if(event.target===this) closeModal('add-modal')">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg max-h-[90vh] overflow-y-auto p-6">
+      <div class="flex items-start justify-between mb-4">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">Add Overdue Invoice</h2>
+          <p class="text-xs text-slate-500 mt-0.5">Autopilot starts immediately if the due date is already past due.</p>
+        </div>
+        <button type="button" onclick="closeModal('add-modal')" class="text-slate-400 hover:text-slate-700 text-2xl leading-none">×</button>
+      </div>
+      <form action="/invoices/create" method="post" class="space-y-3.5 text-sm">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Invoice # *</label>
+            <input name="invoice_number" required placeholder="INV-3001" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Due Date *</label>
+            <input name="due_date" type="date" required value="{{ today_iso }}" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Client Name *</label>
+          <input name="customer_name" required placeholder="Apex Retail Ltd" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Client Email *</label>
+            <input name="customer_email" type="email" required placeholder="accounts@client.com" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">WhatsApp / Phone <span class="text-slate-400 font-normal">(optional)</span></label>
+            <input name="customer_phone" placeholder="254712345678" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Amount Due *</label>
+            <input name="amount_due" required placeholder="1250.00" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Currency</label>
+            {{ currency_picker('currency', settings.default_currency or 'USD') }}
+          </div>
+        </div>
+
+        <label class="flex items-start gap-2.5 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-950 cursor-pointer">
+          <input type="checkbox" name="start_immediately" value="true" checked class="mt-0.5 rounded" />
+          <span>
+            {% if settings.send_mode == 'review_first' %}
+              <strong>Draft 1st reminder immediately</strong> if already overdue (you'll review and click Approve & Send).
+            {% else %}
+              <strong>Send 1st polite reminder immediately</strong> if already overdue.
+            {% endif %}
+          </span>
+        </label>
+
+        <details class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+          <summary class="text-xs font-semibold text-slate-700 cursor-pointer">
+            Optional: Custom payment link, M-Pesa/Bank override, or VIP tone note
+          </summary>
+          <div class="mt-3 space-y-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Online Payment Link</label>
+              <input name="payment_link" placeholder="https://pay.stripe.com/..." class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Custom Payment Instructions (overrides Settings)</label>
+              <textarea name="payment_instructions" rows="2" placeholder="Leave blank to use your default payment instructions" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm"></textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Private Note for AI (never shown to client)</label>
+              <input name="client_notes" placeholder="e.g. Long-time VIP client, keep tone extra warm" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm" />
+            </div>
+          </div>
+        </details>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeModal('add-modal')" class="px-4 py-2 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-50">Cancel</button>
+          <button class="px-4 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">Save & Start Autopilot</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    function openModal(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.remove("hidden");
+    }
+    function closeModal(id) {
+      const el = document.getElementById(id);
+      if (el) el.classList.add("hidden");
+    }
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        ["guide-modal", "import-modal", "add-modal"].forEach(closeModal);
+      }
+    });
+  </script>
+  {{ currency_picker_script() }}
 </body>
 </html>
