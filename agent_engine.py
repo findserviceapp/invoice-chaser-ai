@@ -1,3 +1,4 @@
+import os
 import time
 from datetime import datetime, date, timedelta
 from sqlalchemy.orm import Session
@@ -28,23 +29,39 @@ def _clear_pending_draft(inv: Invoice):
     inv.pending_is_broken_promise = False
 
 
+def _stage1_days(settings: BusinessSettings) -> int:
+    return max(0, settings.stage1_days if settings.stage1_days is not None else 1)
+
+
 def _stage_schedule(settings: BusinessSettings) -> dict[int, int]:
-    return {
-        1: max(0, settings.stage1_days or 1),
-        2: max(1, settings.stage2_days or 7),
-        3: max(2, settings.stage3_days or 14),
-        4: max(3, settings.stage4_days or 21),
-    }
+    s1 = _stage1_days(settings)
+    s2 = max(s1 + 1, settings.stage2_days if settings.stage2_days is not None else 7)
+    s3 = max(s2 + 1, settings.stage3_days if settings.stage3_days is not None else 14)
+    s4 = max(s3 + 1, settings.stage4_days if settings.stage4_days is not None else 21)
+    return {1: s1, 2: s2, 3: s3, 4: s4}
+
+
+def _reply_to_for(settings: BusinessSettings) -> str:
+    """
+    Routes client replies to the monitored IMAP inbox if configured,
+    otherwise directly to the business owner's alert email.
+    """
+    if channels.is_imap_configured():
+        return (os.getenv("EMAIL_ADDRESS") or "").strip()
+    return (settings.owner_email or os.getenv("OWNER_EMAIL") or "").strip()
 
 
 def _next_stage_for(inv: Invoice, settings: BusinessSettings) -> int | None:
     days = inv.days_overdue
-    if days < (settings.stage1_days or 1):
+    if days < _stage1_days(settings):
         return None
 
-    min_gap = max(1, settings.min_gap_days or 4)
-    if inv.last_contacted_at and (datetime.utcnow() - inv.last_contacted_at).days < min_gap:
-        return None
+    min_gap = max(1, settings.min_gap_days if settings.min_gap_days is not None else 4)
+    if inv.last_contacted_at:
+        elapsed_seconds = (datetime.utcnow() - inv.last_contacted_at).total_seconds()
+        # 30-minute grace buffer prevents hourly cron drift from delaying an escalation by a full day
+        if elapsed_seconds < (min_gap * 86400 - 1800):
+            return None
 
     next_stage = (inv.escalation_stage or 0) + 1
     if next_stage > 4:
@@ -72,6 +89,7 @@ def _deliver_reminder(
         business_name=f"{settings.business_name} Billing",
         payment_link=inv.payment_link or "",
         in_reply_to=inv.last_message_id or "",
+        reply_to=_reply_to_for(settings),
     )
     if not email_ok:
         db.add(InteractionLog(
@@ -79,7 +97,7 @@ def _deliver_reminder(
             direction="SYSTEM",
             channel="EMAIL",
             summary=f"Failed sending Stage {stage} Email",
-            content=err or "Unknown SMTP error",
+            content=err or "Unknown email delivery error",
         ))
         return False, err
 
@@ -185,6 +203,7 @@ def send_manual_message(db: Session, workspace_id: int, invoice_id: int, subject
         business_name=f"{settings.business_name} Billing",
         payment_link=inv.payment_link or "",
         in_reply_to=inv.last_message_id or "",
+        reply_to=_reply_to_for(settings),
     )
     if not ok:
         return False, f"Email failed: {err}"
@@ -203,12 +222,77 @@ def send_manual_message(db: Session, workspace_id: int, invoice_id: int, subject
     return True, f"Manual email sent to {inv.customer_email}."
 
 
+def _match_reply_to_invoice(
+    db: Session,
+    rep: dict,
+    workspace_id: int | None,
+    is_simulated: bool,
+) -> Invoice | None:
+    """
+    Strictly tenant-safe invoice matcher so two businesses with the same
+    invoice number (e.g. INV-1001) never leak replies across workspaces.
+    """
+    base_q = db.query(Invoice).filter(Invoice.status != "PAID")
+    if workspace_id is not None:
+        base_q = base_q.filter(Invoice.workspace_id == workspace_id)
+
+    # 1. Exact Message-ID thread match (globally unique per email)
+    if rep.get("matched_message_id"):
+        inv = base_q.filter(Invoice.last_message_id == rep["matched_message_id"]).first()
+        if inv:
+            return inv
+
+    inv_num = (rep.get("invoice_number") or "").strip()
+    sender = (rep.get("sender_email") or "").strip().lower()
+    if not inv_num:
+        return None
+
+    # 2. Exact invoice number + exact client email match
+    if sender:
+        inv = base_q.filter(
+            Invoice.invoice_number == inv_num,
+            Invoice.customer_email.ilike(sender),
+        ).first()
+        if inv:
+            return inv
+
+    # 3. Simulated replies are always scoped to the logged-in owner's workspace
+    if is_simulated and workspace_id is not None:
+        return base_q.filter(Invoice.invoice_number == inv_num).first()
+
+    # 4. Safe fallback for colleague replies or bounces: only match if unambiguous
+    candidates = base_q.filter(Invoice.invoice_number == inv_num).all()
+    if len(candidates) == 1:
+        only_inv = candidates[0]
+        if rep.get("is_bounce"):
+            return only_inv
+        sender_domain = sender.split("@")[1] if "@" in sender else ""
+        client_domain = (only_inv.customer_email or "").lower().split("@")[1] if "@" in (only_inv.customer_email or "") else ""
+        if sender_domain and sender_domain == client_domain:
+            return only_inv
+        if workspace_id is not None:
+            return only_inv
+
+    # Multiple workspaces share this invoice number and sender didn't match — never guess
+    if len(candidates) > 1 and sender and "@" in sender:
+        sender_domain = sender.split("@")[1]
+        domain_matches = [
+            c for c in candidates
+            if "@" in (c.customer_email or "") and c.customer_email.lower().split("@")[1] == sender_domain
+        ]
+        if len(domain_matches) == 1:
+            return domain_matches[0]
+
+    return None
+
+
 def process_incoming_replies(
     db: Session,
     workspace_id: int | None = None,
     simulated_replies: list[dict] | None = None,
 ) -> int:
-    if simulated_replies is not None:
+    is_simulated = simulated_replies is not None
+    if is_simulated:
         replies = simulated_replies
     else:
         q = db.query(Invoice).filter(Invoice.status != "PAID")
@@ -222,20 +306,7 @@ def process_incoming_replies(
     processed = 0
     for rep in replies:
         try:
-            inv = None
-            base_q = db.query(Invoice).filter(Invoice.status != "PAID")
-            if workspace_id is not None:
-                base_q = base_q.filter(Invoice.workspace_id == workspace_id)
-
-            if rep.get("matched_message_id"):
-                inv = base_q.filter(Invoice.last_message_id == rep["matched_message_id"]).first()
-            if not inv and rep.get("invoice_number") and rep.get("sender_email"):
-                inv = base_q.filter(
-                    Invoice.invoice_number == rep["invoice_number"],
-                    Invoice.customer_email.ilike(rep["sender_email"]),
-                ).first()
-            if not inv and rep.get("invoice_number"):
-                inv = base_q.filter(Invoice.invoice_number == rep["invoice_number"]).first()
+            inv = _match_reply_to_invoice(db, rep, workspace_id, is_simulated=is_simulated)
             if not inv:
                 continue
 
@@ -296,6 +367,7 @@ def process_incoming_replies(
                         body=auto_reply,
                         business_name=f"{settings.business_name} Billing",
                         in_reply_to=inv.last_message_id or "",
+                        reply_to=_reply_to_for(settings),
                     )
                     if ok:
                         if msg_id:
@@ -341,8 +413,13 @@ def process_incoming_replies(
     return processed
 
 
-def run_chasing_cycle(db: Session, workspace_id: int | None = None, ignore_weekend: bool = False) -> dict:
-    replies_handled = process_incoming_replies(db, workspace_id=workspace_id)
+def run_chasing_cycle(
+    db: Session,
+    workspace_id: int | None = None,
+    ignore_weekend: bool = False,
+    check_replies: bool = True,
+) -> dict:
+    replies_handled = process_incoming_replies(db, workspace_id=workspace_id) if check_replies else 0
     today = date.today()
 
     if workspace_id is not None:
@@ -376,6 +453,13 @@ def run_chasing_cycle(db: Session, workspace_id: int | None = None, ignore_weeke
                     inv.promised_count = (inv.promised_count or 0) + 1
                     was_broken_promise = True
                     inv.ai_notes = f"Missed payment promise #{inv.promised_count} (was {snooze_date}). Resuming chase."
+                    db.add(InteractionLog(
+                        invoice_id=inv.id,
+                        direction="SYSTEM",
+                        channel="INTERNAL",
+                        summary=f"Missed promised payment date ({snooze_date})",
+                        content=f"Client did not pay by promised date #{inv.promised_count}. Resuming polite follow-up.",
+                    ))
                     if inv.promised_count >= 2:
                         channels.notify_owner(
                             f"Repeat Missed Promise ({inv.promised_count}x): {inv.invoice_number}",
@@ -421,7 +505,8 @@ def run_chasing_cycle(db: Session, workspace_id: int | None = None, ignore_weeke
                     else:
                         error_count += 1
 
-                time.sleep(1.2)
+                if (sent_count + queued_count) > 1:
+                    time.sleep(0.3)
 
             except Exception as exc:
                 db.rollback()

@@ -5,7 +5,7 @@ import threading
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 from fastapi import BackgroundTasks, FastAPI, Depends, Request, UploadFile, File, HTTPException, Form
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
@@ -18,16 +18,60 @@ import channels
 import integrations
 import agent_engine
 
-app = FastAPI(title="Invoice Chaser AI")
+_is_prod = bool((os.getenv("RENDER") or "").strip() or (os.getenv("APP_ENV") or "").lower() == "production")
+
+app = FastAPI(
+    title="Invoice Chaser AI",
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
+)
 templates = Jinja2Templates(directory="templates")
 
-# Prevents overlapping runs between instant triggers, background autopilot, and external cron
 _cycle_lock = threading.Lock()
 _autopilot_task: asyncio.Task | None = None
 
 
+# --- PRODUCTION SECURITY MIDDLEWARE (CSRF + SECURITY HEADERS) ---
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    # Block cross-site forged POST requests (CSRF protection)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        if not auth.is_same_origin_request(request):
+            return PlainTextResponse("Blocked cross-site request (CSRF protection).", status_code=403)
+
+    response = await call_next(request)
+
+    # Hardened browser security headers
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if auth.is_https_request(request):
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+    # Prevent browser/shared-computer caching of private dashboard pages
+    content_type = (response.headers.get("content-type") or "").lower()
+    if "text/html" in content_type:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+
+    return response
+
+
 def _cron_secret() -> str:
     return (os.getenv("CRON_SECRET") or "").strip()
+
+
+def _verify_cron_auth(request: Request, secret: str) -> bool:
+    expected = _cron_secret()
+    if not expected:
+        return False
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+    hdr_secret = (request.headers.get("x-cron-secret") or "").strip()
+    provided = secret or bearer or hdr_secret
+    return bool(provided and secrets.compare_digest(provided, expected))
 
 
 def _autopilot_interval_minutes() -> int:
@@ -36,6 +80,10 @@ def _autopilot_interval_minutes() -> int:
         return max(0, int(raw))
     except ValueError:
         return 15
+
+
+def _stage1_days(settings: BusinessSettings) -> int:
+    return max(0, settings.stage1_days if settings.stage1_days is not None else 1)
 
 
 def _base_url(request: Request) -> str:
@@ -58,11 +106,12 @@ def _redirect(path: str, msg: str = "", msg_type: str = "success") -> RedirectRe
 def _set_login_cookie(resp: RedirectResponse, request: Request, user: User) -> RedirectResponse:
     resp.set_cookie(
         key=auth.COOKIE_NAME,
-        value=auth.create_session_token(user.id, user.workspace_id),
+        value=auth.create_session_token(user.id, user.workspace_id, user.password_hash),
         max_age=auth.SESSION_MAX_AGE_SECONDS,
         httponly=True,
         samesite="lax",
         secure=auth.is_https_request(request),
+        path="/",
     )
     return resp
 
@@ -71,9 +120,9 @@ def _get_current_context(request: Request, db: Session) -> tuple[User | None, Bu
     sess = auth.get_session_from_request(request)
     if not sess:
         return None, None
-    user_id, ws_id = sess
+    user_id, ws_id, pwd_fp = sess
     user = db.query(User).filter(User.id == user_id, User.workspace_id == ws_id).first()
-    if not user:
+    if not user or not auth.verify_session_fingerprint(user.password_hash, pwd_fp):
         return None, None
     ws = get_settings_for_workspace(db, ws_id)
     if not ws:
@@ -97,16 +146,30 @@ def _default_wa_text(inv: Invoice, business_name: str) -> str:
     )
 
 
-def _run_cycle_locked(db: Session, workspace_id: int | None, ignore_weekend: bool = False) -> dict:
+def _run_cycle_locked(
+    db: Session,
+    workspace_id: int | None,
+    ignore_weekend: bool = False,
+    check_replies: bool = True,
+) -> dict:
     with _cycle_lock:
-        return agent_engine.run_chasing_cycle(db, workspace_id=workspace_id, ignore_weekend=ignore_weekend)
+        return agent_engine.run_chasing_cycle(
+            db,
+            workspace_id=workspace_id,
+            ignore_weekend=ignore_weekend,
+            check_replies=check_replies,
+        )
 
 
-def _run_cycle_in_background(workspace_id: int | None, ignore_weekend: bool = False) -> None:
+def _run_cycle_in_background(
+    workspace_id: int | None,
+    ignore_weekend: bool = False,
+    check_replies: bool = True,
+) -> None:
     gen = get_db()
     db = next(gen)
     try:
-        _run_cycle_locked(db, workspace_id=workspace_id, ignore_weekend=ignore_weekend)
+        _run_cycle_locked(db, workspace_id=workspace_id, ignore_weekend=ignore_weekend, check_replies=check_replies)
     except Exception as exc:
         print(f"[Autopilot] Background cycle error: {exc}")
     finally:
@@ -121,11 +184,10 @@ async def _autopilot_loop() -> None:
     interval_min = _autopilot_interval_minutes()
     if interval_min <= 0:
         return
-    # Wait briefly after boot so startup stays instant, then check on schedule
     await asyncio.sleep(30)
     while True:
         try:
-            await asyncio.to_thread(_run_cycle_in_background, None, False)
+            await asyncio.to_thread(_run_cycle_in_background, None, False, True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -152,20 +214,25 @@ def _next_action_label(inv: Invoice, settings: BusinessSettings) -> str:
         return "Autopilot monitoring"
 
     stage = inv.escalation_stage or 0
-    today = date.today()
-
-    stage_days_map = {
-        0: settings.stage1_days or 1,
-        1: settings.stage2_days or 7,
-        2: settings.stage3_days or 14,
-        3: settings.stage4_days or 21,
-    }
     if stage >= 4:
         return "All 4 reminders completed"
 
+    s1 = _stage1_days(settings)
+    s2 = max(s1 + 1, settings.stage2_days if settings.stage2_days is not None else 7)
+    s3 = max(s2 + 1, settings.stage3_days if settings.stage3_days is not None else 14)
+    s4 = max(s3 + 1, settings.stage4_days if settings.stage4_days is not None else 21)
+    min_gap = max(1, settings.min_gap_days if settings.min_gap_days is not None else 4)
+
+    stage_days_map = {0: s1, 1: s2, 2: s3, 3: s4}
     target_date = due + timedelta(days=stage_days_map[stage])
+
+    if inv.last_contacted_at:
+        min_gap_date = (inv.last_contacted_at + timedelta(days=min_gap)).date()
+        if min_gap_date > target_date:
+            target_date = min_gap_date
+
     ordinal = {0: "1st", 1: "2nd", 2: "3rd", 3: "4th"}[stage]
-    if target_date > today:
+    if target_date > date.today():
         return f"{ordinal} reminder auto-starts {target_date.strftime('%b %d')}"
     return f"{ordinal} reminder queued on Autopilot"
 
@@ -237,7 +304,12 @@ async def on_shutdown():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "autopilot_interval_minutes": _autopilot_interval_minutes()}
+    return {
+        "status": "ok",
+        "email_provider": channels.email_provider_name(),
+        "dry_run": channels.is_dry_run(),
+        "autopilot_interval_minutes": _autopilot_interval_minutes(),
+    }
 
 
 # --- SELF-SERVE AUTH & ONBOARDING ---
@@ -264,13 +336,24 @@ def signup_submit(
     default_currency: str = Form("USD"),
     db: Session = Depends(get_db),
 ):
-    clean_email = email.strip().lower()
+    ip = auth.get_client_ip(request)
+    allowed, retry = auth.check_rate_limit(f"signup:{ip}", limit=5, window_seconds=3600)
     chosen_ccy = (default_currency.strip() or "USD").upper()[:5]
 
-    if "@" not in clean_email or len(password) < 8:
+    if not allowed:
         return templates.TemplateResponse("signup.html", {
             "request": request,
-            "error": "Please enter a valid email and a password of at least 8 characters.",
+            "error": f"Too many sign-up attempts. Please try again in {max(1, retry // 60)} minute(s).",
+            "is_first_account": False,
+            "default_currency": chosen_ccy,
+        }, status_code=429)
+
+    clean_email = email.strip().lower()
+    pw_ok, pw_err = auth.validate_password_strength(password)
+    if "@" not in clean_email or not pw_ok:
+        return templates.TemplateResponse("signup.html", {
+            "request": request,
+            "error": pw_err if not pw_ok else "Please enter a valid email address.",
             "is_first_account": db.query(User).count() == 0,
             "default_currency": chosen_ccy,
         }, status_code=400)
@@ -347,9 +430,29 @@ def login_submit(
     password: str = Form(...),
     db: Session = Depends(get_db),
 ):
+    ip = auth.get_client_ip(request)
     clean_email = email.strip().lower()
+
+    ip_ok, retry = auth.check_rate_limit(f"login:ip:{ip}", limit=10, window_seconds=900)
+    acct_ok, acct_retry = auth.check_rate_limit(f"login:email:{clean_email}", limit=8, window_seconds=900)
+    if not ip_ok or not acct_ok:
+        wait_min = max(1, max(retry, acct_retry) // 60)
+        return templates.TemplateResponse("login.html", {
+            "request": request,
+            "error": f"Too many login attempts. Please wait {wait_min} minute(s) or use a 1-click sign-in link.",
+            "msg": "",
+            "msg_type": "info",
+            "dry_run": channels.is_dry_run(),
+        }, status_code=429)
+
     user = db.query(User).filter(User.email == clean_email).first()
-    if not user or not auth.verify_password(password, user.password_hash):
+    if not user:
+        auth.verify_password_dummy(password)
+        valid = False
+    else:
+        valid = auth.verify_password(password, user.password_hash)
+
+    if not valid or not user:
         return templates.TemplateResponse("login.html", {
             "request": request,
             "error": "Incorrect email or password. Try again or use a 1-click sign-in link.",
@@ -364,12 +467,18 @@ def login_submit(
 
 @app.post("/magic-link")
 def request_magic_link(request: Request, email: str = Form(...), db: Session = Depends(get_db)):
+    ip = auth.get_client_ip(request)
     clean_email = email.strip().lower()
+    ok_ip, _ = auth.check_rate_limit(f"magic:ip:{ip}", limit=5, window_seconds=900)
+    ok_em, _ = auth.check_rate_limit(f"magic:email:{clean_email}", limit=3, window_seconds=900)
+    if not ok_ip or not ok_em:
+        return _redirect("/login", "Too many link requests. Please wait a few minutes before trying again.", "error")
+
     user = db.query(User).filter(User.email == clean_email).first()
     if user:
         _issue_auth_email(request, db, user, purpose="magic_login")
     note = (
-        "Check your terminal for the 1-click sign-in link (Practice Mode is on)."
+        "Check your server log for the 1-click sign-in link (Practice Mode is on)."
         if channels.is_dry_run()
         else "If an account exists for that email, we've sent a 1-click sign-in link (valid for 15 minutes)."
     )
@@ -412,7 +521,13 @@ def forgot_password_submit(
     mode: str = Form("password_reset"),
     db: Session = Depends(get_db),
 ):
+    ip = auth.get_client_ip(request)
     clean_email = email.strip().lower()
+    ok_ip, _ = auth.check_rate_limit(f"forgot:ip:{ip}", limit=5, window_seconds=900)
+    ok_em, _ = auth.check_rate_limit(f"forgot:email:{clean_email}", limit=3, window_seconds=900)
+    if not ok_ip or not ok_em:
+        return _redirect("/login", "Too many reset requests. Please wait a few minutes.", "error")
+
     user = db.query(User).filter(User.email == clean_email).first()
     purpose = "magic_login" if mode == "magic_login" else "password_reset"
     if user:
@@ -420,7 +535,7 @@ def forgot_password_submit(
 
     action_text = "1-click sign-in link" if purpose == "magic_login" else "password reset link"
     note = (
-        f"Check your terminal for the {action_text} (Practice Mode is on)."
+        f"Check your server log for the {action_text} (Practice Mode is on)."
         if channels.is_dry_run()
         else f"If an account exists for {clean_email}, we sent a {action_text} valid for 15 minutes."
     )
@@ -448,11 +563,17 @@ def reset_password_submit(
     confirm_password: str = Form(...),
     db: Session = Depends(get_db),
 ):
-    if len(new_password) < 8 or new_password != confirm_password:
+    ip = auth.get_client_ip(request)
+    allowed, _ = auth.check_rate_limit(f"reset:ip:{ip}", limit=10, window_seconds=900)
+    if not allowed:
+        return _redirect("/login", "Too many attempts. Please try again later.", "error")
+
+    pw_ok, pw_err = auth.validate_password_strength(new_password)
+    if not pw_ok or new_password != confirm_password:
         return templates.TemplateResponse("reset_password.html", {
             "request": request,
             "token": token,
-            "error": "Passwords must match and be at least 8 characters.",
+            "error": pw_err if not pw_ok else "Passwords must match.",
         }, status_code=400)
 
     t_hash = auth.hash_token(token)
@@ -472,14 +593,14 @@ def reset_password_submit(
     rec.used_at = datetime.utcnow()
     db.commit()
 
-    resp = _redirect("/", "Your password has been updated and you're signed in.", "success")
+    resp = _redirect("/", "Your password has been updated and all other devices have been signed out.", "success")
     return _set_login_cookie(resp, request, user)
 
 
 @app.post("/logout")
 def logout():
     resp = RedirectResponse(url="/login", status_code=303)
-    resp.delete_cookie(auth.COOKIE_NAME)
+    resp.delete_cookie(auth.COOKIE_NAME, path="/")
     return resp
 
 
@@ -567,7 +688,7 @@ def dashboard(
 
     warnings = []
     if not channels.is_email_configured() and not channels.is_dry_run():
-        warnings.append("Live email credentials are missing in your server settings. Switch on Practice Mode or configure SMTP credentials.")
+        warnings.append("Live email provider is not configured. Add BREVO_API_KEY and BREVO_SENDER_EMAIL in Render Environment.")
     if not settings.owner_email:
         warnings.append("Add your alert email in Settings so you get notified immediately when a client disputes an invoice.")
 
@@ -623,6 +744,7 @@ def settings_page(request: Request, msg: str = "", msg_type: str = "success", db
         "dry_run": channels.is_dry_run(),
         "autopilot_minutes": _autopilot_interval_minutes(),
         "email_configured": channels.is_email_configured(),
+        "email_provider": channels.email_provider_name(),
         "wa_api_enabled": channels.is_whatsapp_api_configured(),
         "stripe_enabled": bool((os.getenv("STRIPE_API_KEY") or "").strip()),
         "msg": msg,
@@ -687,12 +809,15 @@ def change_password(
 
     if not auth.verify_password(current_password, user.password_hash):
         return _redirect("/settings", "Current password is incorrect.", "error")
-    if len(new_password) < 8 or new_password != confirm_password:
-        return _redirect("/settings", "New passwords must match and be at least 8 characters.", "error")
+
+    pw_ok, pw_err = auth.validate_password_strength(new_password)
+    if not pw_ok or new_password != confirm_password:
+        return _redirect("/settings", pw_err if not pw_ok else "New passwords must match.", "error")
 
     user.password_hash = auth.hash_password(new_password)
     db.commit()
-    return _redirect("/settings", "Password updated successfully.", "success")
+    resp = _redirect("/settings", "Password updated. All other logged-in devices have been signed out.", "success")
+    return _set_login_cookie(resp, request, user)
 
 
 # --- INVOICE CRUD & DETAIL (STRICTLY WORKSPACE-SCOPED) ---
@@ -783,9 +908,9 @@ def create_invoice(
     db.commit()
     db.refresh(inv)
 
-    stage1 = settings.stage1_days or 1
+    stage1 = _stage1_days(settings)
     if start_immediately and inv.days_overdue >= stage1:
-        res = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True)
+        res = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True, check_replies=False)
         if res.get("drafts_queued", 0) > 0:
             return _redirect(
                 "/?tab=review",
@@ -795,13 +920,13 @@ def create_invoice(
         if res.get("reminders_sent", 0) > 0:
             return _redirect(
                 "/",
-                f"Invoice {inv_num} added — 1st polite reminder sent automatically!",
+                f"Invoice {inv_num} added — 1st polite reminder sent immediately!",
                 "success",
             )
         if res.get("errors", 0) > 0:
             return _redirect(
                 "/",
-                f"Invoice {inv_num} added, but sending hit an email error. Check your SMTP settings or switch to Practice Mode.",
+                f"Invoice {inv_num} added, but email delivery failed. Check your Brevo API key & verified sender in Render.",
                 "error",
             )
 
@@ -887,14 +1012,13 @@ def update_invoice(
     db.commit()
     db.refresh(inv)
 
-    # If editing the due date made a brand-new invoice overdue, kick off reminder immediately
     if (
         inv.status == "OPEN"
         and (inv.escalation_stage or 0) == 0
         and not inv.has_pending_draft
-        and inv.days_overdue >= (settings.stage1_days or 1)
+        and inv.days_overdue >= _stage1_days(settings)
     ):
-        res = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True)
+        res = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True, check_replies=False)
         if res.get("drafts_queued", 0) > 0:
             return _redirect(f"/invoices/{invoice_id}", "Saved! Because this invoice is overdue, your 1st reminder draft is now ready above.", "success")
         if res.get("reminders_sent", 0) > 0:
@@ -1052,6 +1176,9 @@ async def upload_csv(
         return _unauth_redirect(db)
 
     raw = await file.read()
+    if len(raw) > 5 * 1024 * 1024:
+        return _redirect("/", "CSV file is too large (max 5 MB).", "error")
+
     res = integrations.import_csv_invoices(
         db, raw, workspace_id=settings.id, default_currency=settings.default_currency, update_existing=update_existing
     )
@@ -1061,14 +1188,16 @@ async def upload_csv(
     target_path = "/"
     if start_immediately and touched > 0:
         if touched <= 5:
-            cycle = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True)
+            cycle = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True, check_replies=False)
             if cycle.get("drafts_queued", 0) > 0:
                 summary += f" {cycle['drafts_queued']} reminder draft(s) are already ready below for your approval!"
                 target_path = "/?tab=review"
             elif cycle.get("reminders_sent", 0) > 0:
-                summary += f" {cycle['reminders_sent']} polite reminder(s) sent automatically!"
+                summary += f" {cycle['reminders_sent']} polite reminder(s) sent immediately!"
+            elif cycle.get("errors", 0) > 0:
+                summary += f" ({cycle['errors']} email send error(s) — check Brevo settings.)"
         else:
-            background_tasks.add_task(_run_cycle_in_background, settings.id, True)
+            background_tasks.add_task(_run_cycle_in_background, settings.id, True, False)
             summary += " Autopilot is preparing reminders for overdue invoices in the background right now (refresh in a few seconds)."
 
     if res["errors"]:
@@ -1094,14 +1223,14 @@ def trigger_stripe_sync(request: Request, background_tasks: BackgroundTasks, db:
     target_path = "/"
     if touched > 0:
         if touched <= 5:
-            cycle = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True)
+            cycle = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True, check_replies=False)
             if cycle.get("drafts_queued", 0) > 0:
                 summary += f" {cycle['drafts_queued']} reminder draft(s) ready below!"
                 target_path = "/?tab=review"
             elif cycle.get("reminders_sent", 0) > 0:
                 summary += f" {cycle['reminders_sent']} reminder(s) sent automatically!"
         else:
-            background_tasks.add_task(_run_cycle_in_background, settings.id, True)
+            background_tasks.add_task(_run_cycle_in_background, settings.id, True, False)
             summary += " Autopilot is preparing reminders in the background right now."
 
     return _redirect(target_path, summary, "success")
@@ -1113,7 +1242,7 @@ def trigger_agent_from_ui(request: Request, db: Session = Depends(get_db)):
     if not user or not settings:
         return _unauth_redirect(db)
 
-    res = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True)
+    res = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True, check_replies=True)
     if res["drafts_queued"] > 0:
         msg = f"Checked! {res['drafts_queued']} polite reminder draft(s) are ready below for your approval ({res['replies_handled']} replies read)."
         return _redirect("/?tab=review", msg, "success")
@@ -1142,21 +1271,19 @@ def send_digest_now(request: Request, db: Session = Depends(get_db)):
 
 # --- CRON ENDPOINTS (RUNS ACROSS ALL CUSTOMER WORKSPACES) ---
 @app.get("/api/cron/run")
-def trigger_agent_cron(secret: str = "", db: Session = Depends(get_db)):
-    expected = _cron_secret()
-    if not expected or not secrets.compare_digest(secret, expected):
+def trigger_agent_cron(request: Request, secret: str = "", db: Session = Depends(get_db)):
+    if not _verify_cron_auth(request, secret):
         raise HTTPException(status_code=401, detail="Invalid cron secret")
 
     first_ws = db.query(BusinessSettings).order_by(BusinessSettings.id.asc()).first()
     stripe_res = integrations.sync_stripe_invoices(db, first_ws.id, first_ws.default_currency) if first_ws else {"status": "skipped"}
-    chase_res = _run_cycle_locked(db, workspace_id=None, ignore_weekend=False)
+    chase_res = _run_cycle_locked(db, workspace_id=None, ignore_weekend=False, check_replies=True)
     return {"stripe_sync": stripe_res, "chasing_cycle": chase_res}
 
 
 @app.get("/api/cron/digest")
-def trigger_digest_cron(secret: str = "", db: Session = Depends(get_db)):
-    expected = _cron_secret()
-    if not expected or not secrets.compare_digest(secret, expected):
+def trigger_digest_cron(request: Request, secret: str = "", db: Session = Depends(get_db)):
+    if not _verify_cron_auth(request, secret):
         raise HTTPException(status_code=401, detail="Invalid cron secret")
     results = []
     for ws in db.query(BusinessSettings).all():
@@ -1197,7 +1324,7 @@ def seed_demo_invoices(request: Request, db: Session = Depends(get_db)):
     db.commit()
 
     if added > 0:
-        cycle = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True)
+        cycle = _run_cycle_locked(db, workspace_id=settings.id, ignore_weekend=True, check_replies=False)
         if cycle.get("drafts_queued", 0) > 0:
             return _redirect(
                 "/?tab=review",
