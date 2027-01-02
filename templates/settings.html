@@ -18,37 +18,58 @@
 
   <main class="max-w-4xl mx-auto px-4 py-6 space-y-6">
     {% if msg %}
-    <div class="px-4 py-3 rounded-xl text-sm border flex items-center justify-between
+    <div class="px-4 py-3 rounded-xl text-sm border flex items-center justify-between gap-3
       {% if msg_type == 'error' %}bg-rose-50 text-rose-800 border-rose-200
+      {% elif msg_type == 'info' %}bg-blue-50 text-blue-800 border-blue-200
       {% else %}bg-emerald-50 text-emerald-800 border-emerald-200{% endif %}">
       <span>{{ msg }}</span>
-      <a href="/" class="text-xs font-semibold underline">Return to Dashboard →</a>
+      <a href="/" class="text-xs font-semibold underline shrink-0">Dashboard →</a>
     </div>
     {% endif %}
 
-    <!-- Plain-English Connection & Autopilot Status -->
-    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+    {% if not app_base_url %}
+    <div class="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-900">
+      <strong>Action needed in Render:</strong> Set <code>APP_BASE_URL</code> (e.g. <code>https://your-app.onrender.com</code>, no trailing slash) so 1-tap self-service action links inside automated Email, SMS, and Telegram messages always work.
+    </div>
+    {% endif %}
+
+    <!-- Omnichannel Connection Status Strip -->
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
       <div class="bg-white p-3.5 rounded-xl border border-slate-200">
         <div class="text-slate-400">Autopilot</div>
         <div class="font-bold mt-0.5 text-indigo-600">
-          {{ 'Instant + Every ' ~ autopilot_minutes ~ 'm' if autopilot_minutes > 0 else 'Instant on Upload' }}
+          {{ 'Every ' ~ autopilot_minutes ~ 'm' if autopilot_minutes > 0 else 'On Upload' }}
         </div>
       </div>
       <div class="bg-white p-3.5 rounded-xl border border-slate-200">
-        <div class="text-slate-400">Sending Status</div>
+        <div class="text-slate-400">Mode</div>
         <div class="font-bold mt-0.5 {% if dry_run %}text-amber-600{% else %}text-emerald-600{% endif %}">
-          {{ 'Practice Mode' if dry_run else 'Live Mode' }}
+          {{ 'Practice' if dry_run else 'Live' }}
         </div>
       </div>
       <div class="bg-white p-3.5 rounded-xl border border-slate-200">
-        <div class="text-slate-400">Email Engine</div>
+        <div class="text-slate-400">Email</div>
         <div class="font-bold mt-0.5 {% if email_configured %}text-emerald-600{% else %}text-amber-600{% endif %}">
           {{ 'Connected' if email_configured else 'Needs Setup' }}
         </div>
       </div>
       <div class="bg-white p-3.5 rounded-xl border border-slate-200">
-        <div class="text-slate-400">WhatsApp</div>
-        <div class="font-bold mt-0.5 text-emerald-600">{{ 'Auto API' if wa_api_enabled else '1-Click Links' }}</div>
+        <div class="text-slate-400">SMS (AT Live)</div>
+        <div class="font-bold mt-0.5 {% if sms_configured %}text-emerald-600{% elif sms_sandbox_blocked %}text-rose-600{% else %}text-amber-600{% endif %}">
+          {% if sms_configured %}Live Ready{% elif sms_sandbox_blocked %}Sandbox Blocked{% else %}Needs Setup{% endif %}
+        </div>
+      </div>
+      <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+        <div class="text-slate-400">Telegram Bot</div>
+        <div class="font-bold mt-0.5 {% if tg_configured and tg_owner_connected %}text-emerald-600{% elif tg_configured %}text-blue-600{% else %}text-slate-400{% endif %}">
+          {% if tg_configured and tg_owner_connected %}Linked{% elif tg_configured %}Bot Ready{% else %}Not Set{% endif %}
+        </div>
+      </div>
+      <div class="bg-white p-3.5 rounded-xl border border-slate-200">
+        <div class="text-slate-400">Slack / Teams</div>
+        <div class="font-bold mt-0.5 {% if slack_configured or teams_configured %}text-emerald-600{% else %}text-slate-400{% endif %}">
+          {% if slack_configured and teams_configured %}Both On{% elif slack_configured %}Slack On{% elif teams_configured %}Teams On{% else %}Optional{% endif %}
+        </div>
       </div>
     </div>
 
@@ -58,8 +79,8 @@
       <!-- Section 1: Business Identity & Payment Info -->
       <section class="space-y-4">
         <div class="border-b pb-2.5">
-          <h2 class="text-sm font-bold text-slate-900">1. Business Identity & How Clients Pay You</h2>
-          <p class="text-xs text-slate-500 mt-0.5">This information appears in every reminder email so clients immediately recognize you and know how to pay.</p>
+          <h2 class="text-sm font-bold text-slate-900">1. Business Identity &amp; How Clients Pay You</h2>
+          <p class="text-xs text-slate-500 mt-0.5">This information appears in every reminder so clients immediately recognize you and know how to pay.</p>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -91,7 +112,7 @@
             <label class="block text-xs font-semibold text-slate-700 mb-1">Default Payment Instructions (M-Pesa / Bank / Payment Link)</label>
             <textarea name="default_payment_instructions" rows="2" placeholder="e.g. M-Pesa Paybill 123456, Account: Your Invoice # — or Bank Name / Account #"
                       class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg">{{ settings.default_payment_instructions or '' }}</textarea>
-            <p class="text-[11px] text-slate-400 mt-1">Included automatically whenever an invoice does not have its own online payment link.</p>
+            <p class="text-[11px] text-slate-400 mt-1">Shown inside reminders and on the free 1-tap client action page.</p>
           </div>
         </div>
       </section>
@@ -99,7 +120,7 @@
       <!-- Section 2: Safety & Tone -->
       <section class="space-y-4">
         <div class="border-b pb-2.5">
-          <h2 class="text-sm font-bold text-slate-900">2. Autopilot Mode & AI Tone</h2>
+          <h2 class="text-sm font-bold text-slate-900">2. Autopilot Mode &amp; AI Tone</h2>
           <p class="text-xs text-slate-500 mt-0.5">In both modes, reminders trigger automatically the moment you add or upload an overdue invoice.</p>
         </div>
 
@@ -125,9 +146,9 @@
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1">Brand Tone</label>
           <select name="tone_style" class="w-full sm:w-80 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
-            <option value="gentle" {% if settings.tone_style == 'gentle' %}selected{% endif %}>Gentle & Relationship-First (best for agencies & repeat clients)</option>
+            <option value="gentle" {% if settings.tone_style == 'gentle' %}selected{% endif %}>Gentle &amp; Relationship-First (best for agencies &amp; repeat clients)</option>
             <option value="balanced" {% if settings.tone_style == 'balanced' %}selected{% endif %}>Balanced Professional (polite, clear, and direct)</option>
-            <option value="firm" {% if settings.tone_style == 'firm' %}selected{% endif %}>Direct & Firm (best for high-volume B2B)</option>
+            <option value="firm" {% if settings.tone_style == 'firm' %}selected{% endif %}>Direct &amp; Firm (best for high-volume B2B)</option>
           </select>
         </div>
       </section>
@@ -165,20 +186,206 @@
         <div class="flex flex-col sm:flex-row gap-4 pt-1">
           <label class="flex items-center gap-2 text-xs text-slate-700">
             <input type="checkbox" name="skip_weekends" value="true" {% if settings.skip_weekends %}checked{% endif %} class="rounded" />
-            Don't send scheduled Autopilot reminders on weekends (Sat & Sun)
+            Don't send scheduled Autopilot reminders on weekends (Sat &amp; Sun)
           </label>
           <label class="flex items-center gap-2 text-xs text-slate-700">
             <input type="checkbox" name="show_demo_tools" value="true" {% if settings.show_demo_tools %}checked{% endif %} class="rounded" />
-            Always show Test Sandbox (sample invoices & reply simulator) on dashboard
+            Always show Test Sandbox (sample invoices &amp; reply simulator) on dashboard
           </label>
+        </div>
+      </section>
+
+      <!-- Section 4: Real-Time Client SMS (Africa's Talking LIVE) -->
+      <section class="space-y-4">
+        <div class="border-b pb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">4. Real-Time Client SMS — Africa's Talking LIVE</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Sends real SMS alerts to clients with phone numbers (sandbox is blocked so reminders are always live).</p>
+          </div>
+          <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full
+            {% if sms_configured %}bg-emerald-100 text-emerald-800{% elif sms_sandbox_blocked %}bg-rose-100 text-rose-800{% else %}bg-amber-100 text-amber-800{% endif %}">
+            {{ sms_provider }}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+          <label class="flex items-center gap-2 text-xs font-medium text-slate-800 p-2.5 bg-slate-50 border border-slate-200 rounded-lg h-10">
+            <input type="checkbox" name="sms_enabled" value="true" {% if settings.sms_enabled is not sameas false %}checked{% endif %} class="rounded" />
+            Enable Live SMS Reminders
+          </label>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Start Sending SMS From</label>
+            <select name="sms_min_stage" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white">
+              <option value="1" {% if settings.sms_min_stage == 1 %}selected{% endif %}>Stage 1 (Gentle)</option>
+              <option value="2" {% if (settings.sms_min_stage or 2) == 2 %}selected{% endif %}>Stage 2 (Follow-up — Recommended)</option>
+              <option value="3" {% if settings.sms_min_stage == 3 %}selected{% endif %}>Stage 3 (Firm)</option>
+              <option value="4" {% if settings.sms_min_stage == 4 %}selected{% endif %}>Stage 4 (Final Notice only)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Approved Sender ID <span class="text-slate-400 font-normal">(optional)</span></label>
+            <input name="sms_sender_id" value="{{ settings.sms_sender_id or '' }}" maxlength="15" placeholder="Blank = AFRICASTKNG" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+        </div>
+
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
+          <div><strong>Render Env Keys:</strong> <code>AT_USERNAME</code> (live app, NOT <code>sandbox</code>), <code>AT_API_KEY</code>, <code>AT_WEBHOOK_TOKEN</code>, <code>DEFAULT_PHONE_COUNTRY_CODE=254</code></div>
+          <div><strong>Delivery Report Callback URL:</strong> <code>{{ at_dlr_url_preview }}</code>
+            <span class="ml-1 font-semibold {% if at_webhook_token_set %}text-emerald-700{% else %}text-amber-700{% endif %}">
+              ({{ 'Token Set' if at_webhook_token_set else 'Set AT_WEBHOOK_TOKEN in Render' }})
+            </span>
+          </div>
+          <div><strong>WhatsApp Cloud API:</strong> Configured for Graph API <code>{{ wa_api_version }}</code> ({{ 'Live API Active' if wa_api_enabled else 'Free 1-Click wa.me links active' }}).</div>
+        </div>
+      </section>
+
+      <!-- Section 5: Free Owner Alert Channels -->
+      <section class="space-y-4">
+        <div class="border-b pb-2.5">
+          <h2 class="text-sm font-bold text-slate-900">5. Instant Owner Alert Channels (Free Forever)</h2>
+          <p class="text-xs text-slate-500 mt-0.5">Get pinged the instant a client promises a date, claims they already paid, flags an issue, or opts out.</p>
+        </div>
+
+        <div class="space-y-4">
+          <label class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <div class="flex items-center gap-2.5 text-xs">
+              <input type="checkbox" name="telegram_alerts_enabled" value="true" {% if settings.telegram_alerts_enabled is not sameas false %}checked{% endif %} class="rounded" />
+              <span class="font-semibold text-slate-900">Telegram Bot Alerts</span>
+              <span class="text-slate-500">
+                {% if tg_owner_connected %}· Linked to your Telegram{% elif tg_configured %}· Bot ready — click Connect below{% else %}· Set TELEGRAM_BOT_TOKEN in Render{% endif %}
+              </span>
+            </div>
+            <span class="text-[11px] font-semibold {% if tg_owner_connected %}text-emerald-700{% else %}text-slate-400{% endif %}">
+              {{ 'Active' if tg_owner_connected else 'Not Linked' }}
+            </span>
+          </label>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <label class="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                <input type="checkbox" name="slack_alerts_enabled" value="true" {% if settings.slack_alerts_enabled is not sameas false %}checked{% endif %} class="rounded" />
+                Slack Incoming Webhook URL
+              </label>
+              {% if slack_using_env %}
+                <span class="text-[10px] font-semibold text-emerald-700">Using Render SLACK_WEBHOOK_URL</span>
+              {% endif %}
+            </div>
+            <input name="slack_webhook_url" type="url" value="{{ settings.slack_webhook_url or '' }}" placeholder="https://hooks.slack.com/services/T.../B.../..."
+                   class="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg" />
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <label class="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                <input type="checkbox" name="teams_alerts_enabled" value="true" {% if settings.teams_alerts_enabled is not sameas false %}checked{% endif %} class="rounded" />
+                Microsoft Teams Workflows Webhook URL
+              </label>
+              {% if teams_using_env %}
+                <span class="text-[10px] font-semibold text-emerald-700">Using Render TEAMS_WEBHOOK_URL</span>
+              {% endif %}
+            </div>
+            <input name="teams_webhook_url" type="url" value="{{ settings.teams_webhook_url or '' }}" placeholder="https://...logic.azure.com/... (from Teams → Workflows)"
+                   class="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg" />
+          </div>
         </div>
       </section>
 
       <div class="flex items-center justify-between pt-4 border-t">
         <a href="/" class="text-xs font-medium text-slate-500 hover:text-slate-900">Cancel</a>
-        <button class="px-5 py-2.5 text-sm font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">Save Settings</button>
+        <button class="px-5 py-2.5 text-sm font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">Save All Settings</button>
       </div>
     </form>
+
+    <!-- Telegram Bot Setup & 1-Click Linking -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">Telegram Bot Setup &amp; Owner Connection</h3>
+          <p class="text-xs text-slate-500 mt-0.5">
+            {% if tg_configured %}
+              Bot: <code>@{{ tg_bot_username or 'configured' }}</code> · Webhook URL: <code>{{ tg_webhook_url }}</code>
+            {% else %}
+              Add <code>TELEGRAM_BOT_TOKEN</code>, <code>TELEGRAM_BOT_USERNAME</code>, and <code>TELEGRAM_WEBHOOK_SECRET</code> in Render Environment.
+            {% endif %}
+          </p>
+        </div>
+        <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full
+          {% if tg_configured and tg_webhook_secret_set %}bg-emerald-100 text-emerald-800{% elif tg_configured %}bg-amber-100 text-amber-800{% else %}bg-slate-100 text-slate-600{% endif %}">
+          {% if tg_configured and tg_webhook_secret_set %}Ready{% elif tg_configured %}Set Webhook Secret{% else %}Not Configured{% endif %}
+        </span>
+      </div>
+
+      {% if tg_owner_link %}
+      <div class="p-4 rounded-xl bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div class="text-sky-900">
+          <strong>Step 2:</strong> Tap the button below to open Telegram, then press <strong>Start</strong>. Refresh this page once done.
+        </div>
+        <a href="{{ tg_owner_link }}" target="_blank" rel="noopener"
+           class="px-4 py-2 font-semibold bg-sky-600 text-white rounded-lg hover:bg-sky-700">
+          Open Telegram &amp; Tap Start →
+        </a>
+      </div>
+      {% endif %}
+
+      <div class="flex flex-wrap items-center gap-2">
+        <form action="/settings/telegram/webhook" method="post">
+          <button class="px-3.5 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800">
+            Activate Telegram Webhook
+          </button>
+        </form>
+        <form action="/settings/telegram/connect" method="post">
+          <button class="px-3.5 py-2 text-xs font-semibold bg-sky-600 text-white rounded-lg hover:bg-sky-700">
+            {{ 'Re-link My Telegram' if tg_owner_connected else 'Connect My Telegram' }}
+          </button>
+        </form>
+        {% if tg_owner_connected %}
+        <form action="/settings/test/telegram" method="post">
+          <button class="px-3.5 py-2 text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-100">
+            Send Test Telegram Alert
+          </button>
+        </form>
+        <form action="/settings/telegram/disconnect" method="post">
+          <button class="px-3 py-2 text-xs font-medium text-rose-600 hover:underline">Disconnect</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+
+    <!-- Channel Test Triggers (Slack, Teams & Live Africa's Talking SMS) -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div class="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">Test Owner Webhooks</h3>
+          <p class="text-xs text-slate-500 mt-0.5">Save your webhook URLs above first, then send a live verification ping.</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <form action="/settings/test/slack" method="post">
+            <button class="px-3.5 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg hover:bg-slate-50">
+              Send Test Slack Alert
+            </button>
+          </form>
+          <form action="/settings/test/teams" method="post">
+            <button class="px-3.5 py-2 text-xs font-semibold bg-white border border-slate-300 rounded-lg hover:bg-slate-50">
+              Send Test Teams Alert
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <form action="/settings/test/sms" method="post" class="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">Test Live Africa's Talking SMS</h3>
+          <p class="text-xs text-slate-500 mt-0.5">Sends 1 real SMS to your own number (uses your live AT wallet balance).</p>
+        </div>
+        <div class="flex gap-2">
+          <input name="test_phone" required placeholder="0712345678 or +254712345678"
+                 class="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg" />
+          <button class="px-3.5 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 shrink-0">
+            Send Live SMS
+          </button>
+        </div>
+      </form>
+    </div>
 
     <!-- Weekly Cash-Recovery Digest -->
     <div class="bg-white border border-slate-200 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">

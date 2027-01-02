@@ -11,6 +11,7 @@ from fastapi import Request
 
 COOKIE_NAME = "ic_session"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 14  # 14 days
+ACTION_TOKEN_MAX_AGE_SECONDS = 60 * 60 * 24 * 90  # 90 days for emailed/SMS invoice action links
 PBKDF2_ITERATIONS = 600_000  # OWASP-recommended PBKDF2-HMAC-SHA256 work factor
 MAX_PASSWORD_LENGTH = 128
 
@@ -124,8 +125,75 @@ def get_session_from_request(request: Request) -> tuple[int, int, str] | None:
     return parse_session_token(token)
 
 
+# --- SIGNED 1-TAP INVOICE ACTION LINKS (/act/<token>) ---
+def invoice_number_fingerprint(invoice_number: str) -> str:
+    return hashlib.sha256((invoice_number or "").strip().encode("utf-8")).hexdigest()[:12]
+
+
+def verify_invoice_number_fp(invoice_number: str, token_fp: str) -> bool:
+    if not invoice_number or not token_fp:
+        return False
+    return secrets.compare_digest(invoice_number_fingerprint(invoice_number), token_fp)
+
+
+def create_action_token(invoice_id: int, workspace_id: int, invoice_number: str) -> str:
+    inv_fp = invoice_number_fingerprint(invoice_number)
+    payload = f"{int(invoice_id)}.{int(workspace_id)}.{int(time.time())}.{inv_fp}"
+    sig = hmac.new(_get_signing_key(), f"act:{payload}".encode("utf-8"), hashlib.sha256).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+    return f"{payload}.{sig_b64}"
+
+
+def parse_action_token(token: str) -> tuple[int, int, str] | None:
+    if not token or "." not in token:
+        return None
+    try:
+        payload, sig_b64 = token.rsplit(".", 1)
+        inv_id_str, ws_id_str, ts_str, inv_fp = payload.split(".", 3)
+        inv_id, ws_id, ts = int(inv_id_str), int(ws_id_str), int(ts_str)
+    except ValueError:
+        return None
+
+    now = time.time()
+    if (now - ts) > ACTION_TOKEN_MAX_AGE_SECONDS or ts > (now + 300):
+        return None
+
+    expected_sig = hmac.new(_get_signing_key(), f"act:{payload}".encode("utf-8"), hashlib.sha256).digest()
+    expected_b64 = base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=")
+    if not secrets.compare_digest(sig_b64, expected_b64):
+        return None
+    return inv_id, ws_id, inv_fp
+
+
+# --- COMPACT SIGNED TELEGRAM CLIENT LINKING TOKENS (<= 64 chars) ---
+def create_telegram_client_token(invoice_id: int, workspace_id: int) -> str:
+    payload = f"{int(invoice_id)}_{int(workspace_id)}"
+    sig = hmac.new(_get_signing_key(), f"tg_inv:{payload}".encode("utf-8"), hashlib.sha256).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")[:22]
+    return f"{payload}_{sig_b64}"
+
+
+def parse_telegram_client_token(token: str) -> tuple[int, int] | None:
+    if not token:
+        return None
+    parts = token.split("_", 2)
+    if len(parts) != 3:
+        return None
+    try:
+        inv_id, ws_id = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    provided_sig = parts[2]
+    payload = f"{inv_id}_{ws_id}"
+    expected_sig = hmac.new(_get_signing_key(), f"tg_inv:{payload}".encode("utf-8"), hashlib.sha256).digest()
+    expected_b64 = base64.urlsafe_b64encode(expected_sig).decode("ascii").rstrip("=")[:22]
+    if not secrets.compare_digest(provided_sig, expected_b64):
+        return None
+    return inv_id, ws_id
+
+
 def generate_one_time_token() -> tuple[str, str]:
-    """Returns (raw_token_for_email, sha256_hash_for_database)."""
+    """Returns (raw_token_for_email_or_link, sha256_hash_for_database)."""
     raw = secrets.token_urlsafe(32)
     return raw, hash_token(raw)
 
@@ -161,7 +229,6 @@ def check_rate_limit(bucket_key: str, limit: int, window_seconds: int) -> tuple[
             return False, retry_after
         timestamps.append(now)
         _rate_buckets[bucket_key] = timestamps
-        # Periodic memory cleanup so long-running processes stay lean
         if len(_rate_buckets) > 5000:
             stale = [k for k, v in _rate_buckets.items() if not v or v[-1] <= cutoff]
             for k in stale:
@@ -193,8 +260,6 @@ def is_same_origin_request(request: Request) -> bool:
         ref_host = (urlparse(referer).netloc or "").lower()
         return ref_host in expected_hosts
 
-    # Allow direct non-browser form posts only if neither Origin nor Referer is present
-    # and no cross-site Sec-Fetch-Site header is set.
     fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
     if fetch_site and fetch_site not in ("same-origin", "same-site", "none"):
         return False

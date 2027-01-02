@@ -81,6 +81,20 @@ class BusinessSettings(Base):
 
     skip_weekends = Column(Boolean, default=True)
     show_demo_tools = Column(Boolean, default=False)
+
+    # Omnichannel owner alerts (Telegram, Slack, Microsoft Teams Workflows)
+    telegram_owner_chat_id = Column(String, default="")
+    telegram_alerts_enabled = Column(Boolean, default=True)
+    slack_webhook_url = Column(String, default="")
+    slack_alerts_enabled = Column(Boolean, default=True)
+    teams_webhook_url = Column(String, default="")
+    teams_alerts_enabled = Column(Boolean, default=True)
+
+    # Africa's Talking LIVE SMS controls
+    sms_enabled = Column(Boolean, default=True)
+    sms_min_stage = Column(Integer, default=2)  # Stage 1..4 to start sending real-time SMS
+    sms_sender_id = Column(String, default="")  # Optional registered alphanumeric Sender ID
+
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
@@ -98,13 +112,13 @@ class User(Base):
 
 
 class AuthToken(Base):
-    """Single-use expiring tokens for 1-click Magic Links and Password Resets."""
+    """Single-use expiring tokens for Magic Links, Password Resets, and Telegram linking."""
     __tablename__ = "auth_tokens"
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     token_hash = Column(String, unique=True, index=True, nullable=False)
-    purpose = Column(String, nullable=False)  # magic_login | password_reset
+    purpose = Column(String, nullable=False)  # magic_login | password_reset | telegram_owner_link
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -137,6 +151,16 @@ class Invoice(Base):
     snoozed_until = Column(DateTime, nullable=True)
     promised_count = Column(Integer, default=0)
     last_message_id = Column(String, nullable=True, default="")
+
+    # Omnichannel client linking, consent/opt-out & SMS status
+    customer_telegram_chat_id = Column(String, nullable=True, default="")
+    telegram_opt_in = Column(Boolean, default=True)
+    sms_opt_in = Column(Boolean, default=True)
+    whatsapp_opt_in = Column(Boolean, default=True)
+    reminders_opted_out = Column(Boolean, default=False)
+    opted_out_at = Column(DateTime, nullable=True)
+    last_sms_status = Column(String, nullable=True, default="")
+    last_sms_message_id = Column(String, nullable=True, default="")
 
     # Pending approval draft (used when send_mode == review_first)
     pending_subject = Column(String, nullable=True)
@@ -175,51 +199,86 @@ class InteractionLog(Base):
     id = Column(Integer, primary_key=True, index=True)
     invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False)
     direction = Column(String, nullable=False)  # OUTBOUND, INBOUND, SYSTEM
-    channel = Column(String, nullable=False)    # EMAIL, WHATSAPP, INTERNAL
+    channel = Column(String, nullable=False)    # EMAIL, SMS, WHATSAPP, TELEGRAM, WEB_ACTION, INTERNAL
     summary = Column(String, nullable=False)
     content = Column(Text, nullable=False)
+    external_ref = Column(String, nullable=True, default="", index=True)   # AT messageId / TG message id
+    delivery_status = Column(String, nullable=True, default="")            # Sent, Queued, Success, Failed, etc.
+    cost_info = Column(String, nullable=True, default="")                  # e.g. KES 0.80
     created_at = Column(DateTime, default=datetime.utcnow)
 
     invoice = relationship("Invoice", back_populates="logs")
 
 
+def _add_missing_columns(inspector, table_name: str, additions: dict[str, str]):
+    if not inspector.has_table(table_name):
+        return
+    existing_cols = {c["name"] for c in inspector.get_columns(table_name)}
+    with engine.begin() as conn:
+        for col_name, col_type in additions.items():
+            if col_name not in existing_cols:
+                try:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}"))
+                    print(f"[DB MIGRATE] Added column {table_name}.{col_name}")
+                except Exception as exc:
+                    print(f"[DB MIGRATE WARN] Could not add {table_name}.{col_name}: {exc}")
+
+
 def _migrate_db():
     """Safely adds new columns to existing SQLite or PostgreSQL databases."""
     inspector = inspect(engine)
-    if not inspector.has_table("invoices"):
-        return
-
-    existing_cols = {c["name"] for c in inspector.get_columns("invoices")}
     is_sqlite = engine.dialect.name == "sqlite"
-    bool_col = "INTEGER DEFAULT 0" if is_sqlite else "BOOLEAN DEFAULT FALSE"
+    bool_false = "INTEGER DEFAULT 0" if is_sqlite else "BOOLEAN DEFAULT FALSE"
+    bool_true = "INTEGER DEFAULT 1" if is_sqlite else "BOOLEAN DEFAULT TRUE"
+    ts_col = "DATETIME" if is_sqlite else "TIMESTAMP"
 
-    additions = {
+    _add_missing_columns(inspector, "business_settings", {
+        "telegram_owner_chat_id": "TEXT DEFAULT ''",
+        "telegram_alerts_enabled": bool_true,
+        "slack_webhook_url": "TEXT DEFAULT ''",
+        "slack_alerts_enabled": bool_true,
+        "teams_webhook_url": "TEXT DEFAULT ''",
+        "teams_alerts_enabled": bool_true,
+        "sms_enabled": bool_true,
+        "sms_min_stage": "INTEGER DEFAULT 2",
+        "sms_sender_id": "TEXT DEFAULT ''",
+    })
+
+    _add_missing_columns(inspector, "invoices", {
         "workspace_id": "INTEGER DEFAULT 1",
         "payment_instructions": "TEXT DEFAULT ''",
         "client_notes": "TEXT DEFAULT ''",
         "promised_count": "INTEGER DEFAULT 0",
         "last_message_id": "TEXT DEFAULT ''",
+        "customer_telegram_chat_id": "TEXT DEFAULT ''",
+        "telegram_opt_in": bool_true,
+        "sms_opt_in": bool_true,
+        "whatsapp_opt_in": bool_true,
+        "reminders_opted_out": bool_false,
+        "opted_out_at": ts_col,
+        "last_sms_status": "TEXT DEFAULT ''",
+        "last_sms_message_id": "TEXT DEFAULT ''",
         "pending_subject": "TEXT",
         "pending_email_body": "TEXT",
         "pending_whatsapp_body": "TEXT",
         "pending_stage": "INTEGER",
-        "pending_is_broken_promise": bool_col,
+        "pending_is_broken_promise": bool_false,
         "last_whatsapp_draft": "TEXT DEFAULT ''",
-        "updated_at": "TIMESTAMP" if not is_sqlite else "DATETIME",
-    }
+        "updated_at": ts_col,
+    })
 
-    with engine.begin() as conn:
-        for col_name, col_type in additions.items():
-            if col_name not in existing_cols:
-                try:
-                    conn.execute(text(f"ALTER TABLE invoices ADD COLUMN {col_name} {col_type}"))
-                    print(f"[DB MIGRATE] Added column invoices.{col_name}")
-                except Exception as exc:
-                    print(f"[DB MIGRATE WARN] Could not add {col_name}: {exc}")
-        try:
-            conn.execute(text("UPDATE invoices SET workspace_id = 1 WHERE workspace_id IS NULL"))
-        except Exception:
-            pass
+    _add_missing_columns(inspector, "interaction_logs", {
+        "external_ref": "TEXT DEFAULT ''",
+        "delivery_status": "TEXT DEFAULT ''",
+        "cost_info": "TEXT DEFAULT ''",
+    })
+
+    if inspector.has_table("invoices"):
+        with engine.begin() as conn:
+            try:
+                conn.execute(text("UPDATE invoices SET workspace_id = 1 WHERE workspace_id IS NULL"))
+            except Exception:
+                pass
 
 
 def get_settings_for_workspace(db: Session, workspace_id: int) -> BusinessSettings | None:
